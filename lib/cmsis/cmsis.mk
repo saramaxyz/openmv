@@ -71,7 +71,23 @@ CMSIS_SRC_C += $(filter-out %_f16.c %_f32.c %/arm_nntables_flt.c, \
 	$(patsubst $(TOP_DIR)/lib/%,%,$(wildcard $(TOP_DIR)/lib/cmsis/src/nn/Source/*/*.c)))
 endif
 
+# Sarama py_mfcc: real FFT + vector math on cores without ML ops (AE3 HE core); the HP core
+# already gets them from CMSIS_DSP_SRC_C above.
+ifneq ($(MICROPY_PY_ML_OPS), 1)
+CMSIS_SRC_C += $(addprefix cmsis/src/dsp/Source/,\
+	TransformFunctions/arm_rfft_fast_f32.c \
+	TransformFunctions/arm_rfft_fast_init_f32.c \
+	TransformFunctions/arm_cfft_f32.c \
+	TransformFunctions/arm_cfft_init_f32.c \
+	TransformFunctions/arm_cfft_radix8_f32.c \
+	TransformFunctions/arm_bitreversal2.c \
+	BasicMathFunctions/arm_mult_f32.c \
+	BasicMathFunctions/arm_dot_prod_f32.c \
+)
+endif
+
 HAL_CFLAGS += -I$(TOP_DIR)/lib/cmsis/include
+HAL_CFLAGS += -DARM_MATH_AUTOVECTORIZE
 HAL_CFLAGS += -I$(TOP_DIR)/lib/cmsis/src/dsp/Include
 HAL_CFLAGS += -I$(TOP_DIR)/lib/cmsis/src/dsp/PrivateInclude
 HAL_CFLAGS += -I$(TOP_DIR)/lib/cmsis/include/$(CMSIS_INC)
