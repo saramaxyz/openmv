@@ -21,6 +21,8 @@
 #define M_PI (3.14159265358979323846)
 #endif
 
+#include "mfcc_knn_core.h"
+
 #define MFCC_DEFAULT_SR             (16000)
 #define MFCC_COEFFS                 (20)
 #define MFCC_MEL_BINS               (128)
@@ -696,9 +698,61 @@ static mp_obj_t py_mfcc_clean_audio(size_t n_args, const mp_obj_t *pos_args, mp_
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_mfcc_clean_audio_obj, 1, py_mfcc_clean_audio);
 
+
+/* The librosa-exact feature the emotion KNN was fit on; see mfcc_knn_core.h. 16 kHz mono PCM16, 25 ms..4 s. */
+static knn_plan_t mfcc_knn_plan;
+
+static mp_obj_t py_mfcc_knn_features(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_pcm, ARG_sr };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_pcm, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_sr, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = KNN_SR} },
+    };
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[ARG_pcm].u_obj, &bufinfo, MP_BUFFER_READ);
+    if ((bufinfo.len < 2) || (bufinfo.len & 1)) {
+        return mfcc_raise_bad_pcm();
+    }
+    const uint32_t sample_count = bufinfo.len / 2;
+    if (args[ARG_sr].u_int != KNN_SR) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("knn_features needs 16 kHz PCM"));
+    }
+    if ((sample_count < (KNN_WIN / 2)) || (sample_count > KNN_MAX_SAMPLES)) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("knn_features needs 25 ms to 4 s of audio"));
+    }
+    if (!knn_plan_init(&mfcc_knn_plan)) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("knn_features plan init failed"));
+    }
+
+    const uint32_t frames = knn_frame_count(sample_count);
+    int16_t *pcm = m_new(int16_t, sample_count);
+    float *logmel = m_new(float, (size_t) frames * KNN_MELS);
+    const uint8_t *src = (const uint8_t *) bufinfo.buf;
+    for (uint32_t i = 0; i < sample_count; i++) {
+        pcm[i] = mfcc_read_s16le(src + (i * 2));
+    }
+
+    float features[KNN_FEATURES];
+    knn_features_compute(&mfcc_knn_plan, pcm, sample_count, logmel, features);
+
+    mp_obj_t items[KNN_FEATURES];
+    for (uint32_t i = 0; i < KNN_FEATURES; i++) {
+        items[i] = mp_obj_new_float(features[i]);
+    }
+    m_del(float, logmel, (size_t) frames * KNN_MELS);
+    m_del(int16_t, pcm, sample_count);
+    return mp_obj_new_tuple(KNN_FEATURES, items);
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_mfcc_knn_features_obj, 1, py_mfcc_knn_features);
+
 static const mp_rom_map_elem_t mfcc_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_mfcc) },
     { MP_ROM_QSTR(MP_QSTR_extract), MP_ROM_PTR(&py_mfcc_extract_obj) },
+    { MP_ROM_QSTR(MP_QSTR_knn_features), MP_ROM_PTR(&py_mfcc_knn_features_obj) },
     { MP_ROM_QSTR(MP_QSTR_bark_energies), MP_ROM_PTR(&py_mfcc_bark_energies_obj) },
     { MP_ROM_QSTR(MP_QSTR_bark_features), MP_ROM_PTR(&py_mfcc_bark_features_obj) },
     { MP_ROM_QSTR(MP_QSTR_clean_audio), MP_ROM_PTR(&py_mfcc_clean_audio_obj) },
