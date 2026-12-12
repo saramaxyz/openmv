@@ -22,6 +22,7 @@
 #endif
 
 #include "mfcc_knn_core.h"
+#include "bark_segmenter_core.h"
 
 #define MFCC_DEFAULT_SR             (16000)
 #define MFCC_COEFFS                 (20)
@@ -703,10 +704,11 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(py_mfcc_clean_audio_obj, 1, py_mfcc_clean_audi
 static knn_plan_t mfcc_knn_plan;
 
 static mp_obj_t py_mfcc_knn_features(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
-    enum { ARG_pcm, ARG_sr };
+    enum { ARG_pcm, ARG_sr, ARG_dc };
     static const mp_arg_t allowed_args[] = {
         { MP_QSTR_pcm, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
         { MP_QSTR_sr, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = KNN_SR} },
+        { MP_QSTR_dc, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 0} },   /* int16 DC removed from every sample first */
     };
 
     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
@@ -732,8 +734,10 @@ static mp_obj_t py_mfcc_knn_features(size_t n_args, const mp_obj_t *pos_args, mp
     int16_t *pcm = m_new(int16_t, sample_count);
     float *logmel = m_new(float, (size_t) frames * KNN_MELS);
     const uint8_t *src = (const uint8_t *) bufinfo.buf;
+    const int32_t dc = (int32_t) args[ARG_dc].u_int;
     for (uint32_t i = 0; i < sample_count; i++) {
-        pcm[i] = mfcc_read_s16le(src + (i * 2));
+        int32_t v = (int32_t) mfcc_read_s16le(src + (i * 2)) - dc;
+        pcm[i] = (int16_t) ((v > 32767) ? 32767 : ((v < -32768) ? -32768 : v));
     }
 
     float features[KNN_FEATURES];
@@ -749,10 +753,69 @@ static mp_obj_t py_mfcc_knn_features(size_t n_args, const mp_obj_t *pos_args, mp
 }
 static MP_DEFINE_CONST_FUN_OBJ_KW(py_mfcc_knn_features_obj, 1, py_mfcc_knn_features);
 
+/* Energy segmenter (bark_segmenter_core.h): returns (clip_mean, [(start, end), ...]) with end exclusive. */
+#define SEG_MAX_OUT_DEFAULT (32)
+
+static mp_obj_t py_mfcc_energy_segments(size_t n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    enum { ARG_pcm, ARG_sr, ARG_th_db, ARG_smooth_ms, ARG_min_ms, ARG_max_segments };
+    static const mp_arg_t allowed_args[] = {
+        { MP_QSTR_pcm, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_sr, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = KNN_SR} },
+        { MP_QSTR_th_db, MP_ARG_KW_ONLY | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
+        { MP_QSTR_smooth_ms, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 15} },
+        { MP_QSTR_min_ms, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = 50} },
+        { MP_QSTR_max_segments, MP_ARG_KW_ONLY | MP_ARG_INT, {.u_int = SEG_MAX_OUT_DEFAULT} },
+    };
+
+    mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
+    mp_arg_parse_all(n_args, pos_args, kw_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
+
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[ARG_pcm].u_obj, &bufinfo, MP_BUFFER_READ);
+    if ((bufinfo.len < 2) || (bufinfo.len & 1)) {
+        return mfcc_raise_bad_pcm();
+    }
+    const uint32_t n = bufinfo.len / 2;
+    const uint32_t sr = (uint32_t) args[ARG_sr].u_int;
+    const float th_db = (args[ARG_th_db].u_obj == MP_OBJ_NULL) ? -30.0f : mp_obj_get_float_to_f(args[ARG_th_db].u_obj);
+    const uint32_t smooth = (sr * (uint32_t) args[ARG_smooth_ms].u_int) / 1000;
+    const uint32_t min_len = (sr * (uint32_t) args[ARG_min_ms].u_int) / 1000;
+    uint32_t max_out = (uint32_t) args[ARG_max_segments].u_int;
+    if ((max_out == 0) || (max_out > 256) || (smooth == 0) || (smooth > 2000)) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("bad energy_segments arguments"));
+    }
+
+    int16_t *pcm = m_new(int16_t, n);
+    float *energy = m_new(float, n);
+    uint32_t *starts = m_new(uint32_t, max_out);
+    uint32_t *ends = m_new(uint32_t, max_out);
+    const uint8_t *src = (const uint8_t *) bufinfo.buf;
+    for (uint32_t i = 0; i < n; i++) {
+        pcm[i] = mfcc_read_s16le(src + (i * 2));
+    }
+
+    float mean = 0.0f;
+    const uint32_t count = bark_energy_segments(pcm, n, th_db, smooth, min_len, energy, starts, ends, max_out, &mean);
+
+    mp_obj_t spans = mp_obj_new_list(0, NULL);
+    for (uint32_t i = 0; i < count; i++) {
+        mp_obj_t pair[2] = { mp_obj_new_int_from_uint(starts[i]), mp_obj_new_int_from_uint(ends[i]) };
+        mp_obj_list_append(spans, mp_obj_new_tuple(2, pair));
+    }
+    mp_obj_t out[2] = { mp_obj_new_float(mean), spans };
+    m_del(uint32_t, ends, max_out);
+    m_del(uint32_t, starts, max_out);
+    m_del(float, energy, n);
+    m_del(int16_t, pcm, n);
+    return mp_obj_new_tuple(2, out);
+}
+static MP_DEFINE_CONST_FUN_OBJ_KW(py_mfcc_energy_segments_obj, 1, py_mfcc_energy_segments);
+
 static const mp_rom_map_elem_t mfcc_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_mfcc) },
     { MP_ROM_QSTR(MP_QSTR_extract), MP_ROM_PTR(&py_mfcc_extract_obj) },
     { MP_ROM_QSTR(MP_QSTR_knn_features), MP_ROM_PTR(&py_mfcc_knn_features_obj) },
+    { MP_ROM_QSTR(MP_QSTR_energy_segments), MP_ROM_PTR(&py_mfcc_energy_segments_obj) },
     { MP_ROM_QSTR(MP_QSTR_bark_energies), MP_ROM_PTR(&py_mfcc_bark_energies_obj) },
     { MP_ROM_QSTR(MP_QSTR_bark_features), MP_ROM_PTR(&py_mfcc_bark_features_obj) },
     { MP_ROM_QSTR(MP_QSTR_clean_audio), MP_ROM_PTR(&py_mfcc_clean_audio_obj) },
