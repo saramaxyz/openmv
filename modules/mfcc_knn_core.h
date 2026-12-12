@@ -38,7 +38,7 @@
 #define KNN_MELS            (128)
 #define KNN_COEFFS          (20)
 #define KNN_FEATURES        (KNN_COEFFS * 4)
-#define KNN_FMAX_HZ         (8000.0)
+#define KNN_FMAX_HZ         (8000.0f)
 #define KNN_TOP_DB          (80.0f)
 #define KNN_AMIN            (1.0e-10f)
 #define KNN_POWER_GAIN      ((2205.0f * 2205.0f) / (800.0f * 800.0f) * (800.0f / 1024.0f))
@@ -59,21 +59,26 @@ typedef struct {
     arm_rfft_fast_instance_f32 rfft;
 } knn_plan_t;
 
-/* Slaney mel scale (librosa htk=False): linear below 1 kHz, log above. */
-static double knn_hz_to_mel(double hz) {
-    const double f_sp = 200.0 / 3.0, min_log_hz = 1000.0, logstep = log(6.4) / 27.0;
-    double mel = hz / f_sp;
-    if (hz >= min_log_hz) {
-        mel = (min_log_hz / f_sp) + log(hz / min_log_hz) / logstep;
+/* Slaney mel scale (librosa htk=False): linear below 1 kHz, log above. Single precision: the M55 FPU is float-only
+ * and the build forbids implicit double promotion. */
+#define KNN_F_SP        (200.0f / 3.0f)
+#define KNN_MIN_LOG_HZ  (1000.0f)
+#define KNN_MIN_LOG_MEL (KNN_MIN_LOG_HZ / KNN_F_SP)
+#define KNN_LOGSTEP     (logf(6.4f) / 27.0f)
+#define KNN_PIF         (3.14159265358979323846f)
+
+static float knn_hz_to_mel(float hz) {
+    float mel = hz / KNN_F_SP;
+    if (hz >= KNN_MIN_LOG_HZ) {
+        mel = KNN_MIN_LOG_MEL + logf(hz / KNN_MIN_LOG_HZ) / KNN_LOGSTEP;
     }
     return mel;
 }
 
-static double knn_mel_to_hz(double mel) {
-    const double f_sp = 200.0 / 3.0, min_log_hz = 1000.0, logstep = log(6.4) / 27.0;
-    double hz = f_sp * mel;
-    if (mel >= (min_log_hz / f_sp)) {
-        hz = min_log_hz * exp(logstep * (mel - (min_log_hz / f_sp)));
+static float knn_mel_to_hz(float mel) {
+    float hz = KNN_F_SP * mel;
+    if (mel >= KNN_MIN_LOG_MEL) {
+        hz = KNN_MIN_LOG_HZ * expf(KNN_LOGSTEP * (mel - KNN_MIN_LOG_MEL));
     }
     return hz;
 }
@@ -85,23 +90,22 @@ static bool knn_plan_init(knn_plan_t *plan) {
     }
     memset(plan, 0, sizeof(*plan));
 
-    double mel_f[KNN_MELS + 2];
-    const double mel_lo = knn_hz_to_mel(0.0), mel_hi = knn_hz_to_mel(KNN_FMAX_HZ);
+    float mel_f[KNN_MELS + 2];
+    const float mel_lo = knn_hz_to_mel(0.0f), mel_hi = knn_hz_to_mel(KNN_FMAX_HZ);
     for (int i = 0; i < KNN_MELS + 2; i++) {
-        mel_f[i] = knn_mel_to_hz(mel_lo + (mel_hi - mel_lo) * (double) i / (double) (KNN_MELS + 1));
+        mel_f[i] = knn_mel_to_hz(mel_lo + (mel_hi - mel_lo) * (float) i / (float) (KNN_MELS + 1));
     }
 
     uint32_t used = 0;
     for (int m = 0; m < KNN_MELS; m++) {
-        const double enorm = 2.0 / (mel_f[m + 2] - mel_f[m]);
-        const double up = mel_f[m + 1] - mel_f[m], down = mel_f[m + 2] - mel_f[m + 1];
+        const float enorm = 2.0f / (mel_f[m + 2] - mel_f[m]);
+        const float up = mel_f[m + 1] - mel_f[m], down = mel_f[m + 2] - mel_f[m + 1];
         int first = -1, last = -1;
         float weights[KNN_BINS];
         for (int k = 0; k < KNN_BINS; k++) {
-            const double f = (double) k * (double) KNN_SR / (double) KNN_FFT;
-            double lower = (f - mel_f[m]) / up, upper = (mel_f[m + 2] - f) / down;
-            double w = fmin(lower, upper);
-            weights[k] = (w > 0.0) ? (float) (w * enorm) : 0.0f;
+            const float f = (float) k * (float) KNN_SR / (float) KNN_FFT;
+            const float w = fminf((f - mel_f[m]) / up, (mel_f[m + 2] - f) / down);
+            weights[k] = (w > 0.0f) ? (w * enorm) : 0.0f;
             if (weights[k] > 0.0f) {
                 if (first < 0) {
                     first = k;
@@ -121,13 +125,13 @@ static bool knn_plan_init(knn_plan_t *plan) {
     }
 
     for (int i = 0; i < KNN_WIN; i++) {
-        plan->window[i] = (float) (0.5 - 0.5 * cos(2.0 * M_PI * (double) i / (double) KNN_WIN));   /* periodic Hann */
+        plan->window[i] = 0.5f - 0.5f * cosf(2.0f * KNN_PIF * (float) i / (float) KNN_WIN);   /* periodic Hann */
     }
 
     for (int k = 0; k < KNN_COEFFS; k++) {
-        const double scale = (k == 0) ? sqrt(1.0 / KNN_MELS) : sqrt(2.0 / KNN_MELS);
+        const float scale = (k == 0) ? sqrtf(1.0f / (float) KNN_MELS) : sqrtf(2.0f / (float) KNN_MELS);
         for (int n = 0; n < KNN_MELS; n++) {
-            plan->dct[k][n] = (float) (scale * cos((M_PI / KNN_MELS) * ((double) n + 0.5) * (double) k));
+            plan->dct[k][n] = scale * cosf((KNN_PIF / (float) KNN_MELS) * ((float) n + 0.5f) * (float) k);
         }
     }
 
