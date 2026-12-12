@@ -16,6 +16,7 @@
 #include "py/runtime.h"
 
 #include "kin_features_core.h"
+#include "kin_rf_core.h"
 
 static kin_scratch_t kin_scratch;
 
@@ -55,10 +56,39 @@ static mp_obj_t py_kin_features(mp_obj_t rows_in) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(py_kin_features_obj, py_kin_features);
 
+/*
+ * kin.classify(rows, blob) -> (class_index, probabilities_as_raw_doubles, features_as_raw_doubles)
+ * rows as above; blob = the KRF1 forest from firmware/scripts/kin_rf_export.py (scaler + RandomForest), e.g. read from a file.
+ * The 31 features are computed in double and fed to the forest in double (NaN -> 0), so the result equals the reference
+ * features -> StandardScaler -> RandomForestClassifier pipeline.
+ */
+static mp_obj_t py_kin_classify(mp_obj_t rows_in, mp_obj_t blob_in) {
+    double features[KIN_FEATURES];
+    kin_compute(rows_in, features);
+
+    mp_buffer_info_t blob;
+    mp_get_buffer_raise(blob_in, &blob, MP_BUFFER_READ);
+    krf_model_t model;
+    if (!krf_open((const uint8_t *) blob.buf, blob.len, &model) || (model.features > KIN_FEATURES)) {
+        mp_raise_msg(&mp_type_ValueError, MP_ERROR_TEXT("not a KRF1 forest for these features"));
+    }
+    double proba[KRF_MAX_CLASSES];
+    const int cls = krf_predict(&model, features, proba);
+
+    mp_obj_t out[3] = {
+        mp_obj_new_int(cls),
+        mp_obj_new_bytes((const byte *) proba, sizeof(double) * model.classes),
+        mp_obj_new_bytes((const byte *) features, sizeof(features)),
+    };
+    return mp_obj_new_tuple(3, out);
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(py_kin_classify_obj, py_kin_classify);
+
 static const mp_rom_map_elem_t kin_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_kin) },
     { MP_ROM_QSTR(MP_QSTR_features), MP_ROM_PTR(&py_kin_features_obj) },
     { MP_ROM_QSTR(MP_QSTR_features_raw), MP_ROM_PTR(&py_kin_features_raw_obj) },
+    { MP_ROM_QSTR(MP_QSTR_classify), MP_ROM_PTR(&py_kin_classify_obj) },
 };
 
 static MP_DEFINE_CONST_DICT(kin_module_globals, kin_module_globals_table);
