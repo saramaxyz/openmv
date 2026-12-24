@@ -138,9 +138,10 @@
 #define OMV_GC_BLOCK0_SIZE                    (64K)
 #define OMV_GC_BLOCK1_MEMORY                  SRAM1 // Extra GC block 0.
 #define OMV_GC_BLOCK1_SIZE                    (264K)
+#define OMV_FONT_CACHE_SIZE                   (16 * 1024) // Glyph cache for draw_string(), from the heap.
 #define OMV_UMA_BLOCK0_MEMORY                 SRAM0 // Default UMA pool.
 #define OMV_UMA_BLOCK0_SIZE                   (480K)
-#define OMV_UMA_BLOCK0_FLAGS                  (0)
+#define OMV_UMA_BLOCK0_FLAGS                  (UMA_DEFAULT)
 #define OMV_MSC_BUF_SIZE                      (2K)  // USB MSC bot data
 #define OMV_LINE_BUF_SIZE                     (3 * 1024) // Image line buffer round(640 * 2BPP * 2 buffers).
 #define OMV_VOSPI_DMA_BUFFER                  ".dma_buffer"

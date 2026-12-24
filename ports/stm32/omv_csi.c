@@ -49,6 +49,9 @@
 #define USE_DCMIPP          (1)
 // NOTE using PIPE1.
 #define DCMIPP_PIPE         (DCMIPP_PIPE1)
+// The pipe's frame, vsync and overrun flags. Each pipe's flags are 8 bits above the last pipe's.
+#define DCMIPP_PIPE_FLAGS   ((DCMIPP_FLAG_PIPE0_FRAME | DCMIPP_FLAG_PIPE0_VSYNC | \
+                              DCMIPP_FLAG_PIPE0_OVR) << (8 * DCMIPP_PIPE))
 #endif
 
 #if defined(PSSI)
@@ -96,6 +99,30 @@ void DCMI_IRQHandler(void) {
 void CSI_IRQHandler(void) {
     omv_csi_t *csi = stm_csi_all[CSI_HANDLE_DCMIPP];
     HAL_DCMIPP_CSI_IRQHandler(&csi->dcmipp);
+}
+
+// The D-PHY reports a line error on the first frame after the sensor's MIPI lanes stop and restart,
+// which happens when the sensor is suspended to change modes. The CSI-2 host stops the virtual channel
+// then, and the HAL moves to the error state, which fails all further configuration. The frame with the
+// error never completes, so restart the virtual channel to capture the next one.
+void HAL_DCMIPP_CSI_LineErrorCallback(DCMIPP_HandleTypeDef *hdcmipp, uint32_t lane) {
+    // The HAL disables the lane's error interrupt before calling this, so enable it again. (The HAL's
+    // macro clears the bit in IER0 instead of IER1, so for now the interrupt is never disabled.)
+    if (lane == DCMIPP_CSI_DATA_LANE0) {
+        __HAL_DCMIPP_CSI_DPHY_ENABLE_IT(CSI, DCMIPP_CSI_IT_ESOTDL0 | DCMIPP_CSI_IT_ESOTSYNCDL0 |
+                                        DCMIPP_CSI_IT_EESCDL0 | DCMIPP_CSI_IT_ESYNCESCDL0 |
+                                        DCMIPP_CSI_IT_ECTRLDL0);
+    } else {
+        __HAL_DCMIPP_CSI_DPHY_ENABLE_IT(CSI, DCMIPP_CSI_IT_ESOTDL1 | DCMIPP_CSI_IT_ESOTSYNCDL1 |
+                                        DCMIPP_CSI_IT_EESCDL1 | DCMIPP_CSI_IT_ESYNCESCDL1 |
+                                        DCMIPP_CSI_IT_ECTRLDL1);
+    }
+
+    // Only line errors move the HAL to the error state. The error code is kept as a record.
+    hdcmipp->State = HAL_DCMIPP_STATE_READY;
+
+    // Each virtual channel's start bit is 4 bits above the last.
+    SET_BIT(CSI->CR, CSI_CR_VC0START << (4 * DCMIPP_VIRTUAL_CHANNEL0));
 }
 
 void DCMIPP_IRQHandler(void) {
@@ -154,7 +181,7 @@ static uint32_t stm_csi_mipi_bitrate(uint32_t mbps) {
 int stm_csi_isp_reset(omv_csi_t *csi) {
     #if USE_DCMIPP
     if (csi->mipi_if) {
-        return stm_isp_update_gamma_table(csi, DCMIPP_PIPE, 0.0f, 1.0f, 2.2f);
+        return stm_isp_update_gamma_table(csi, DCMIPP_PIPE, 0.0f, 1.0f, STM_ISP_GAMMA);
     }
     #endif // USE_DCMIPP
     return 0;
@@ -248,6 +275,13 @@ static int stm_csi_config(omv_csi_t *csi, omv_csi_config_t config) {
             }
 
             if (HAL_DCMIPP_CSI_PIPE_SetConfig(&csi->dcmipp, DCMIPP_PIPE, &csi_pcfg) != HAL_OK) {
+                return OMV_CSI_ERROR_CSI_INIT_FAILED;
+            }
+
+            // ST software workaround for spurious DCMIPP multiline interrupts triggering the VENC hardware
+            // handshake input in frame mode which crashes the VENC.
+            if (HAL_DCMIPP_PIPE_EnableLineEvent(&csi->dcmipp, DCMIPP_PIPE, DCMIPP_MULTILINE_128_LINES) != HAL_OK ||
+                HAL_DCMIPP_PIPE_DisableLineEvent(&csi->dcmipp, DCMIPP_PIPE) != HAL_OK) {
                 return OMV_CSI_ERROR_CSI_INIT_FAILED;
             }
 
@@ -429,11 +463,14 @@ static void stm_csi_frame_event(omv_csi_t *csi, uint32_t pipe) {
     HAL_NVIC_EnableIRQ(csi->dma_irqn);
     #endif
 
-    // The ISP AWB stats lag by one frame. So, drop the first frame when not initialized.
+    // The ISP AWB stats lag by one frame. So, drop the first frame when not initialized. A triggered
+    // sensor outputs one frame per trigger, and that frame is the one that was asked for, so it's kept.
     #if defined(OMV_CSI_STATS_ENABLE)
     if (csi->raw_output && csi->stats_enabled && !csi->stats.initialized) {
         stm_isp_update_awb(csi, DCMIPP_PIPE);
-        csi->drop_frame = true;
+        if (csi->trigger_mode == OMV_CSI_TRIGGER_OFF) {
+            csi->drop_frame = true;
+        }
     }
     #endif // OMV_CSI_STATS_ENABLE
 
@@ -599,6 +636,9 @@ static int stm_csi_snapshot(omv_csi_t *csi, image_t *image, uint32_t flags) {
                 return OMV_CSI_ERROR_CSI_INIT_FAILED;
             }
 
+            // Clear the flags left from the last capture, so they don't end this one early.
+            __HAL_DCMIPP_CLEAR_FLAG(&csi->dcmipp, DCMIPP_PIPE_FLAGS);
+
             // Start the DCMIPP
             if (HAL_DCMIPP_CSI_PIPE_Start(&csi->dcmipp, DCMIPP_PIPE, DCMIPP_VIRTUAL_CHANNEL0,
                                           (uint32_t) buffer->data, DCMIPP_MODE_CONTINUOUS) != HAL_OK) {
@@ -722,7 +762,10 @@ static int stm_csi_snapshot(omv_csi_t *csi, image_t *image, uint32_t flags) {
         }
 
         if ((mp_hal_ticks_ms() - start) > OMV_CSI_TIMEOUT_MS) {
-            omv_csi_abort(csi, true, false);
+            // Stay ready for the next frame in trigger in mode, a timeout just means no trigger.
+            if (csi->trigger_mode != OMV_CSI_TRIGGER_IN) {
+                omv_csi_abort(csi, true, false);
+            }
             return OMV_CSI_ERROR_CAPTURE_TIMEOUT;
         }
     }
@@ -790,11 +833,23 @@ static int stm_csi_snapshot(omv_csi_t *csi, image_t *image, uint32_t flags) {
 
     #if USE_DCMIPP
     if (csi->raw_output) {
+        #if defined(OMV_CSI_STATS_IMAGE_ENABLE)
+        // Measure the AWB from this frame's pixels, before the ISP settings change.
+        image_t frame;
+        framebuffer_to_image(fb, &frame);
+        stm_isp_update_stats(csi, &frame);
+        #endif
+
         float luminance = stm_isp_update_awb(csi, DCMIPP_PIPE);
         if (csi->ioctl) {
-            omv_csi_ioctl(csi, OMV_CSI_IOCTL_UPDATE_AGC_AEC, fast_floorf(luminance));
+            omv_csi_ioctl_arg_t arg = { .ivalue = fast_floorf(luminance) };
+            omv_csi_ioctl(csi, OMV_CSI_IOCTL_UPDATE_AGC_AEC, &arg);
         }
 
+        #ifdef OMV_CSI_HW_BLC_ENABLE
+        // Reads the sensor gain, so it's only updated here and not from the frame IRQ.
+        stm_isp_update_black_level(csi, DCMIPP_PIPE);
+        #endif
     }
     #endif
 

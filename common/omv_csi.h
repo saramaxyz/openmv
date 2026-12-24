@@ -32,10 +32,14 @@
  */
 #ifndef __OMV_CSI_H__
 #define __OMV_CSI_H__
-#include <stdarg.h>
+#include <stdint.h>
 #include "omv_i2c.h"
 #include "imlib.h"
 #include "framebuffer.h"
+
+#if !defined(OMV_CSI_STATS_ENABLE) && defined(OMV_CSI_STATS_IMAGE_ENABLE)
+#error "OMV_CSI_STATS_IMAGE_ENABLE requires OMV_CSI_STATS_ENABLE."
+#endif
 
 #define OV2640_SLV_ADDR         (0x60)
 #define OV5640_SLV_ADDR         (0x78)
@@ -50,7 +54,7 @@
 #define FROGEYE2020_SLV_ADDR    (0x6E)
 #define PAG7920_SLV_ADDR        (0x80)
 #define PAG7936_SLV_ADDR        (0x80)
-#define PAG7936_SLV_ADDR_ALT    (0x2A)
+#define PAG7936_SLV_ADDR_MIPI   (0x2A)
 #define PS5520_SLV_ADDR         (0x90)
 
 // Chip ID Registers
@@ -85,6 +89,8 @@
 #define LEPTON_2_0              (0x5420)
 #define LEPTON_2_5              (0x5425)
 #define LEPTON_3_0              (0x5430)
+#define LEPTON_3_1R             (0x5431)
+#define LEPTON_UW               (0x5432)
 #define LEPTON_3_5              (0x5435)
 #define HM01B0_ID               (0xB0)
 #define HM0360_ID               (0x60)
@@ -97,6 +103,8 @@
 #define PAJ6100_ID              (0x6100)
 #define FROGEYE2020_ID          (0x2020)
 #define SOFTCSI_ID              (0x50F7)
+// Bits [47:16] of the I3C provisioned ID, the manufacturer and part IDs.
+#define VL53L9CX_ID             (0x02080102)
 
 #define OMV_CSI_TIMEOUT_MS      (3000)
 
@@ -106,6 +114,11 @@
 
 #ifndef OMV_CSI_MAX_DEVICES
 #define OMV_CSI_MAX_DEVICES     (1)
+#endif
+
+// Enables the shared time-of-flight ioctls in the csi module.
+#ifndef OMV_CSI_TOF_ENABLE
+#define OMV_CSI_TOF_ENABLE      (0)
 #endif
 
 typedef enum {
@@ -125,6 +138,14 @@ typedef enum {
     OMV_CSI_SDE_NORMAL,
     OMV_CSI_SDE_NEGATIVE,
 } omv_csi_sde_t;
+
+// OMV_CSI_IOCTL_SET_TRIGGERED_MODE values. The first two match false/true.
+typedef enum {
+    OMV_CSI_TRIGGER_OFF  = 0,   // The sensor free runs.
+    OMV_CSI_TRIGGER_OUT  = 1,   // snapshot() drives the frame sync pin to trigger the sensor.
+    OMV_CSI_TRIGGER_IN   = 2,   // An external device drives the frame sync pin to trigger the sensor.
+    OMV_CSI_TRIGGER_SOFT = 3,   // snapshot() sends the sensor a command to trigger it.
+} omv_csi_trigger_mode_t;
 
 typedef enum {
     OMV_CSI_ATTR_CONTRAST=0,
@@ -192,56 +213,206 @@ typedef enum {
     OMV_CSI_FRAMESIZE_MAX,
 } omv_csi_framesize_t;
 
+// Flags for omv_csi_snapshot().
 typedef enum {
     OMV_CSI_FLAG_NO_UPDATE      = (1 << 0),
     OMV_CSI_FLAG_NON_BLOCK      = (1 << 1),
     OMV_CSI_FLAG_NO_POST        = (1 << 2),
-    OMV_CSI_FLAG_IOCTL_ABORT    = (1 << 8),
 } omv_csi_flags_t;
 
+// An ioctl request packs the sensor family it belongs to, so each family can
+// be extended without renumbering the others.
+#define OMV_CSI_IOCTL_INDEX_MASK    (0x00FF)
+#define OMV_CSI_IOCTL_FAMILY_MASK   (0x0F00)
+#define OMV_CSI_IOCTL_FAMILY_SHIFT  (8)
+#define OMV_CSI_IOCTL_INDEX(r)      ((r) & OMV_CSI_IOCTL_INDEX_MASK)
+#define OMV_CSI_IOCTL_FAMILY(r)     (((r) & OMV_CSI_IOCTL_FAMILY_MASK) >> OMV_CSI_IOCTL_FAMILY_SHIFT)
+
 typedef enum {
-    OMV_CSI_IOCTL_SET_READOUT_WINDOW      = 0x00 | OMV_CSI_FLAG_IOCTL_ABORT,
-    OMV_CSI_IOCTL_GET_READOUT_WINDOW      = 0x01,
-    OMV_CSI_IOCTL_SET_TRIGGERED_MODE      = 0x02,
-    OMV_CSI_IOCTL_GET_TRIGGERED_MODE      = 0x03,
-    OMV_CSI_IOCTL_SET_FOV_WIDE            = 0x04,
-    OMV_CSI_IOCTL_GET_FOV_WIDE            = 0x05,
-    OMV_CSI_IOCTL_TRIGGER_AUTO_FOCUS      = 0x06,
-    OMV_CSI_IOCTL_PAUSE_AUTO_FOCUS        = 0x07,
-    OMV_CSI_IOCTL_RESET_AUTO_FOCUS        = 0x08,
-    OMV_CSI_IOCTL_WAIT_ON_AUTO_FOCUS      = 0x09,
-    OMV_CSI_IOCTL_SET_NIGHT_MODE          = 0x0A,
-    OMV_CSI_IOCTL_GET_NIGHT_MODE          = 0x0B,
-    OMV_CSI_IOCTL_LEPTON_GET_WIDTH        = 0x0C,
-    OMV_CSI_IOCTL_LEPTON_GET_HEIGHT       = 0x0D,
-    OMV_CSI_IOCTL_LEPTON_GET_RADIOMETRY   = 0x0E,
-    OMV_CSI_IOCTL_LEPTON_GET_REFRESH      = 0x0F,
-    OMV_CSI_IOCTL_LEPTON_GET_RESOLUTION   = 0x10,
-    OMV_CSI_IOCTL_LEPTON_RUN_COMMAND      = 0x11,
-    OMV_CSI_IOCTL_LEPTON_SET_ATTRIBUTE    = 0x12,
-    OMV_CSI_IOCTL_LEPTON_GET_ATTRIBUTE    = 0x13,
-    OMV_CSI_IOCTL_LEPTON_GET_FPA_TEMP     = 0x14,
-    OMV_CSI_IOCTL_LEPTON_GET_AUX_TEMP     = 0x15,
-    OMV_CSI_IOCTL_LEPTON_SET_MODE         = 0x16 | OMV_CSI_FLAG_IOCTL_ABORT,
-    OMV_CSI_IOCTL_LEPTON_GET_MODE         = 0x17,
-    OMV_CSI_IOCTL_LEPTON_SET_RANGE        = 0x18 | OMV_CSI_FLAG_IOCTL_ABORT,
-    OMV_CSI_IOCTL_LEPTON_GET_RANGE        = 0x19,
-    OMV_CSI_IOCTL_HIMAX_MD_ENABLE         = 0x1A,
-    OMV_CSI_IOCTL_HIMAX_MD_CLEAR          = 0x1B,
-    OMV_CSI_IOCTL_HIMAX_MD_WINDOW         = 0x1C | OMV_CSI_FLAG_IOCTL_ABORT,
-    OMV_CSI_IOCTL_HIMAX_MD_THRESHOLD      = 0x1D,
-    OMV_CSI_IOCTL_HIMAX_OSC_ENABLE        = 0x1E | OMV_CSI_FLAG_IOCTL_ABORT,
-    OMV_CSI_IOCTL_GET_RGB_STATS           = 0x1F,
-    OMV_CSI_IOCTL_GENX320_SET_BIASES      = 0x20,
-    OMV_CSI_IOCTL_GENX320_SET_BIAS        = 0x21,
-    OMV_CSI_IOCTL_GENX320_SET_AFK         = 0x22,
-    OMV_CSI_IOCTL_GENX320_SET_MODE        = 0x23,
-    OMV_CSI_IOCTL_GENX320_READ_EVENTS     = 0x24,
-    OMV_CSI_IOCTL_GENX320_CALIBRATE       = 0x25,
-    OMV_CSI_IOCTL_GENX320_SET_STC         = 0x26,
-    OMV_CSI_IOCTL_GENX320_READ_EVENTS_RAW = 0x27,
-    OMV_CSI_IOCTL_UPDATE_AGC_AEC          = 0x7F
+    OMV_CSI_IOCTL_FAMILY_COMMON   = 0,
+    OMV_CSI_IOCTL_FAMILY_LEPTON   = 1,
+    OMV_CSI_IOCTL_FAMILY_HIMAX    = 2,
+    OMV_CSI_IOCTL_FAMILY_GENX320  = 3,
+    OMV_CSI_IOCTL_FAMILY_BOSON    = 4,
+    OMV_CSI_IOCTL_FAMILY_TOF      = 5,
+    // Not reachable from Python.
+    OMV_CSI_IOCTL_FAMILY_INTERNAL = 15,
+} omv_csi_ioctl_family_t;
+
+// Requests carry this flag, so driver case labels match the flagged value.
+typedef enum {
+    OMV_CSI_IOCTL_FLAG_ABORT    = (1 << 15),
+} omv_csi_ioctl_flags_t;
+
+_Static_assert((OMV_CSI_IOCTL_FLAG_ABORT &
+                (OMV_CSI_IOCTL_FAMILY_MASK | OMV_CSI_IOCTL_INDEX_MASK)) == 0,
+               "ioctl abort flag overlaps the family or index field");
+
+typedef enum {
+    // Common requests, implemented by any sensor.
+    OMV_CSI_IOCTL_SET_READOUT_WINDOW              = 0x000 | OMV_CSI_IOCTL_FLAG_ABORT,
+    OMV_CSI_IOCTL_GET_READOUT_WINDOW              = 0x001,
+    OMV_CSI_IOCTL_SET_TRIGGERED_MODE              = 0x002 | OMV_CSI_IOCTL_FLAG_ABORT,
+    OMV_CSI_IOCTL_GET_TRIGGERED_MODE              = 0x003,
+    OMV_CSI_IOCTL_SET_FOV_WIDE                    = 0x004,
+    OMV_CSI_IOCTL_GET_FOV_WIDE                    = 0x005,
+    OMV_CSI_IOCTL_TRIGGER_AUTO_FOCUS              = 0x006,
+    OMV_CSI_IOCTL_PAUSE_AUTO_FOCUS                = 0x007,
+    OMV_CSI_IOCTL_RESET_AUTO_FOCUS                = 0x008,
+    OMV_CSI_IOCTL_WAIT_ON_AUTO_FOCUS              = 0x009,
+    OMV_CSI_IOCTL_SET_NIGHT_MODE                  = 0x00A,
+    OMV_CSI_IOCTL_GET_NIGHT_MODE                  = 0x00B,
+    OMV_CSI_IOCTL_GET_RGB_STATS                   = 0x00C,
+    OMV_CSI_IOCTL_SET_STROBE_MODE                 = 0x00D,
+    OMV_CSI_IOCTL_GET_STROBE_MODE                 = 0x00E,
+
+    // FLIR Lepton.
+    OMV_CSI_IOCTL_LEPTON_GET_WIDTH                = 0x100,
+    OMV_CSI_IOCTL_LEPTON_GET_HEIGHT               = 0x101,
+    OMV_CSI_IOCTL_LEPTON_GET_RADIOMETRY           = 0x102,
+    OMV_CSI_IOCTL_LEPTON_GET_REFRESH              = 0x103,
+    OMV_CSI_IOCTL_LEPTON_GET_RESOLUTION           = 0x104,
+    OMV_CSI_IOCTL_LEPTON_RUN_COMMAND              = 0x105,
+    OMV_CSI_IOCTL_LEPTON_SET_ATTRIBUTE            = 0x106,
+    OMV_CSI_IOCTL_LEPTON_GET_ATTRIBUTE            = 0x107,
+    OMV_CSI_IOCTL_LEPTON_GET_FPA_TEMP             = 0x108,
+    OMV_CSI_IOCTL_LEPTON_GET_AUX_TEMP             = 0x109,
+    OMV_CSI_IOCTL_LEPTON_SET_MODE                 = 0x10A | OMV_CSI_IOCTL_FLAG_ABORT,
+    OMV_CSI_IOCTL_LEPTON_GET_MODE                 = 0x10B,
+    OMV_CSI_IOCTL_LEPTON_SET_RANGE                = 0x10C | OMV_CSI_IOCTL_FLAG_ABORT,
+    OMV_CSI_IOCTL_LEPTON_GET_RANGE                = 0x10D,
+    OMV_CSI_IOCTL_LEPTON_READ_TEMPS               = 0x10E,
+
+    // Himax.
+    OMV_CSI_IOCTL_HIMAX_MD_ENABLE                 = 0x200,
+    OMV_CSI_IOCTL_HIMAX_MD_CLEAR                  = 0x201,
+    OMV_CSI_IOCTL_HIMAX_MD_WINDOW                 = 0x202 | OMV_CSI_IOCTL_FLAG_ABORT,
+    OMV_CSI_IOCTL_HIMAX_MD_THRESHOLD              = 0x203,
+    OMV_CSI_IOCTL_HIMAX_OSC_ENABLE                = 0x204 | OMV_CSI_IOCTL_FLAG_ABORT,
+
+    // Prophesee GenX320.
+    OMV_CSI_IOCTL_GENX320_SET_BIASES              = 0x300,
+    OMV_CSI_IOCTL_GENX320_SET_BIAS                = 0x301,
+    OMV_CSI_IOCTL_GENX320_SET_AFK                 = 0x302,
+    OMV_CSI_IOCTL_GENX320_SET_MODE                = 0x303,
+    OMV_CSI_IOCTL_GENX320_READ_EVENTS             = 0x304,
+    OMV_CSI_IOCTL_GENX320_CALIBRATE               = 0x305,
+    OMV_CSI_IOCTL_GENX320_SET_STC                 = 0x306,
+    OMV_CSI_IOCTL_GENX320_READ_EVENTS_RAW         = 0x307,
+
+    // FLIR Boson.
+    OMV_CSI_IOCTL_BOSON_GET_SOFTWARE_REV          = 0x400,
+    OMV_CSI_IOCTL_BOSON_GET_FPA_TEMP              = 0x401,
+    OMV_CSI_IOCTL_BOSON_SET_GAIN_MODE             = 0x402,
+    OMV_CSI_IOCTL_BOSON_GET_GAIN_MODE             = 0x403,
+    OMV_CSI_IOCTL_BOSON_RUN_FFC                   = 0x404,
+    OMV_CSI_IOCTL_BOSON_GET_FFC_STATUS            = 0x405,
+    OMV_CSI_IOCTL_BOSON_SET_FFC_MODE              = 0x406,
+    OMV_CSI_IOCTL_BOSON_GET_FFC_MODE              = 0x407,
+    OMV_CSI_IOCTL_BOSON_SET_FFC_TEMP_THRESHOLD    = 0x408,
+    OMV_CSI_IOCTL_BOSON_GET_FFC_TEMP_THRESHOLD    = 0x409,
+    OMV_CSI_IOCTL_BOSON_SET_FFC_FRAME_THRESHOLD   = 0x40A,
+    OMV_CSI_IOCTL_BOSON_GET_FFC_FRAME_THRESHOLD   = 0x40B,
+    OMV_CSI_IOCTL_BOSON_SET_FFC_NUM_FRAMES        = 0x40C,
+    OMV_CSI_IOCTL_BOSON_GET_FFC_NUM_FRAMES        = 0x40D,
+    OMV_CSI_IOCTL_BOSON_GET_RADIOMETRY_CAPABLE    = 0x40E,
+    OMV_CSI_IOCTL_BOSON_SET_TLINEAR_ENABLE        = 0x40F,
+    OMV_CSI_IOCTL_BOSON_GET_TLINEAR_ENABLE        = 0x410,
+    OMV_CSI_IOCTL_BOSON_SET_TEMP_STABLE_ENABLE    = 0x411,
+    OMV_CSI_IOCTL_BOSON_GET_TEMP_STABLE_ENABLE    = 0x412,
+    OMV_CSI_IOCTL_BOSON_SET_EMISSIVITY            = 0x413,
+    OMV_CSI_IOCTL_BOSON_GET_EMISSIVITY            = 0x414,
+    OMV_CSI_IOCTL_BOSON_SET_TEMP_BACKGROUND       = 0x415,
+    OMV_CSI_IOCTL_BOSON_GET_TEMP_BACKGROUND       = 0x416,
+    OMV_CSI_IOCTL_BOSON_SET_SPOT_METER_ENABLE     = 0x417,
+    OMV_CSI_IOCTL_BOSON_GET_SPOT_METER_ENABLE     = 0x418,
+    OMV_CSI_IOCTL_BOSON_SET_SPOT_METER_ROI        = 0x419,
+    OMV_CSI_IOCTL_BOSON_GET_SPOT_METER_ROI        = 0x41A,
+    OMV_CSI_IOCTL_BOSON_GET_SPOT_METER_ROI_MAX    = 0x41B,
+    OMV_CSI_IOCTL_BOSON_SET_SPOT_METER_MODE       = 0x41C,
+    OMV_CSI_IOCTL_BOSON_GET_SPOT_METER_MODE       = 0x41D,
+    OMV_CSI_IOCTL_BOSON_GET_SPOT_METER_STATS      = 0x41E,
+    OMV_CSI_IOCTL_BOSON_GET_SPOT_METER_TEMP_STATS = 0x41F,
+    OMV_CSI_IOCTL_BOSON_GET_TEMP_FROM_COUNTS      = 0x420,
+    OMV_CSI_IOCTL_BOSON_GET_RBFO                  = 0x421,
+
+    // Time-of-flight sensors.
+    OMV_CSI_IOCTL_TOF_GET_PLANES                  = 0x500,
+    OMV_CSI_IOCTL_TOF_SET_PLANES                  = 0x501,
+    OMV_CSI_IOCTL_TOF_GET_ENABLED_PLANES          = 0x502,
+    OMV_CSI_IOCTL_TOF_READ_PLANES                 = 0x503,
+    OMV_CSI_IOCTL_TOF_SET_RANGE                   = 0x504,
+    OMV_CSI_IOCTL_TOF_GET_RANGE                   = 0x505,
+    OMV_CSI_IOCTL_TOF_SET_MODE                    = 0x506,
+    OMV_CSI_IOCTL_TOF_GET_MODE                    = 0x507,
+    OMV_CSI_IOCTL_TOF_GET_INTRINSICS              = 0x508,
+    // Each zone's depth is its nearest valid reading of the last n frames (1 for none).
+    OMV_CSI_IOCTL_TOF_SET_FILTER                  = 0x509,
+    OMV_CSI_IOCTL_TOF_GET_FILTER                  = 0x50A,
+
+    // Internal requests, not exported to Python.
+    OMV_CSI_IOCTL_UPDATE_AGC_AEC                  = 0xF00,
+    OMV_CSI_IOCTL_SOFT_TRIGGER                    = 0xF01,
 } omv_csi_ioctl_t;
+
+typedef struct {
+    int32_t x;
+    int32_t y;
+    int32_t w;
+    int32_t h;
+} omv_csi_window_t;
+
+// Generic argument for the ioctls.
+typedef union {
+    int32_t ivalue;
+    omv_csi_window_t window;
+    struct {
+        uint32_t r;
+        uint32_t gb;
+        uint32_t gr;
+        uint32_t b;
+    } rgb_stats;
+} omv_csi_ioctl_arg_t;
+
+// Planes of the time-of-flight sensors, which have the same units on every
+// sensor. OMV_CSI_IOCTL_TOF_GET_PLANES returns the ones a sensor supports.
+typedef enum {
+    OMV_CSI_TOF_PLANE_DEPTH   = (1 << 0),   // Distance along the zone's direction in mm, 0 without a valid return.
+    OMV_CSI_TOF_PLANE_SIGNAL  = (1 << 1),   // Signal per SPAD.
+    OMV_CSI_TOF_PLANE_AMBIENT = (1 << 2),   // Ambient light per SPAD.
+    OMV_CSI_TOF_PLANE_SPADS   = (1 << 3),   // Number of SPADs.
+    OMV_CSI_TOF_PLANE_SNR     = (1 << 4),   // Signal to noise ratio, linear.
+    OMV_CSI_TOF_PLANE_SIGMA   = (1 << 5),   // Distance standard deviation in mm.
+    OMV_CSI_TOF_PLANE_STATUS  = (1 << 6),   // Sensor specific status code.
+} omv_csi_tof_plane_t;
+
+// Ranging modes of the time-of-flight sensors that have them.
+typedef enum {
+    OMV_CSI_TOF_MODE_PRECISION = 0,     // The best accuracy, the default.
+    OMV_CSI_TOF_MODE_RANGE     = 1,     // The longest range, with noisier distances.
+} omv_csi_tof_mode_t;
+
+// Argument for the OMV_CSI_IOCTL_TOF_* requests.
+typedef union {
+    int32_t ivalue;                     // "i"
+    struct {
+        int32_t min;
+        int32_t max;
+    } range;                            // "ii", in mm
+    // The enabled planes of each zone, in bit order, as a float array of
+    // shape (height, width, enabled planes).
+    float *planes;                      // custom in
+    // The receiver's intrinsics, for the current resolution, in zones: the
+    // optical center (cx, cy), the focal length and the distortion. Zone (x, y)
+    // sees along ((x - cx), (y - cy), focal * (1 + distortion * r^2)), where
+    // r^2 is (x - cx)^2 + (y - cy)^2.
+    struct {
+        float cx;
+        float cy;
+        float focal;
+        float distortion;
+    } intrinsics;                       // "ffff"
+} omv_csi_tof_ioctl_arg_t;
 
 typedef enum {
     OMV_CSI_ERROR_NO_ERROR              =  0,
@@ -296,12 +467,37 @@ typedef struct _omv_clk {
 #if defined(OMV_CSI_STATS_ENABLE)
 typedef struct omv_csi_stats {
     bool initialized;
+    bool manual;                // Averages were set from manual gains.
     uint32_t last_ms;
     float r_avg;
     float g_avg;
     float b_avg;
 } omv_csi_stats_t;
 #endif // defined(OMV_CSI_STATS_ENABLE)
+
+// The processing a port applied to an image after the sensor, which the AWB stats undo
+// to measure the sensor's own colors: raw -> gains -> CCM -> gamma.
+typedef struct omv_csi_stats_xform {
+    float gains[3];         // White balance gains as applied by the hardware, after any rounding (1.0 if none).
+    bool ccm_valid;         // True if a color correction matrix was applied after the gains.
+    float ccm[3][3];        // Color correction matrix.
+    float offsets[3];       // Color correction offsets.
+    float gamma;            // Gamma applied last as a gain per pixel that keeps color ratios (1.0 if none).
+} omv_csi_stats_xform_t;
+
+// Log chromaticity of the raw R/G/B averages, folded to a constant at compile time.
+#define OMV_CSI_CCM_CHROMA(r, g, b) { __builtin_logf((float) (r) / (g)), __builtin_logf((float) (b) / (g)) }
+
+typedef struct omv_csi_ccm {
+    float chroma[2];        // Log chromaticity (ln(R/G), ln(B/G)) of the illuminant.
+    float coeffs[3][3];     // Color correction matrix (rows should sum to 1).
+    float offsets[3];       // Color correction offsets.
+} omv_csi_ccm_t;
+
+typedef struct omv_csi_ccm_table {
+    size_t count;
+    const omv_csi_ccm_t *entries; // Sorted warmest to coolest illuminant.
+} omv_csi_ccm_table_t;
 
 typedef struct _omv_csi {
     uint32_t chip_id;           // Sensor ID 32 bits.
@@ -325,6 +521,7 @@ typedef struct _omv_csi {
         uint32_t mipi_if    : 1;  // CSI-2 interface.
         uint32_t mipi_brate : 12; // CSI-2 interface bitrate.
         uint32_t auxiliary  : 1;  // Indicates that the sensor can be used in dual-CSI config.
+        uint32_t halt_req   : 1;  // Indicates that the sensor requires sleeping before reset/shutdown.
     };
 
     const uint16_t *color_palette;    // Color palette used for color lookup.
@@ -336,6 +533,7 @@ typedef struct _omv_csi {
 
     // Sensor state
     omv_csi_sde_t sde;          // Special digital effects
+    omv_csi_trigger_mode_t trigger_mode;    // Triggered mode
     pixformat_t pixformat;      // Pixel format
     omv_csi_framesize_t framesize;  // Frame size
     int framerate;              // Frame rate
@@ -364,6 +562,10 @@ typedef struct _omv_csi {
     omv_csi_stats_t stats;      // AWB stats struct.
     #endif // defined(OMV_CSI_STATS_ENABLE)
 
+    #if defined(OMV_CSI_STATS_IMAGE_ENABLE)
+    omv_csi_stats_xform_t stats_xform; // Processing last applied by the port, which the AWB stats undo.
+    #endif // defined(OMV_CSI_STATS_IMAGE_ENABLE)
+
     #ifdef OMV_CSI_PORT_BITS
     // Additional port-specific members like device base pointer,
     // DMA handles, and additional I/Os, are included directly here.
@@ -382,6 +584,15 @@ typedef struct _omv_csi {
     uint16_t src_w;
     uint16_t src_h;
     #endif // OMV_CSI_HW_SCALE_ENABLE
+
+    #ifdef OMV_CSI_HW_CCM_ENABLE
+    const omv_csi_ccm_table_t *ccm; // Color correction matrices.
+    #endif // OMV_CSI_HW_CCM_ENABLE
+
+    #ifdef OMV_CSI_HW_BLC_ENABLE
+    float blc_slope;            // Black level per unit of linear gain in 8-bit counts (0 if none).
+    uint32_t blc_ms;            // Time the black level was last updated.
+    #endif // OMV_CSI_HW_BLC_ENABLE
 
     // Sensor function pointers
     int (*reset) (omv_csi_t *csi);
@@ -411,11 +622,13 @@ typedef struct _omv_csi {
     int (*set_vflip) (omv_csi_t *csi, int enable);
     int (*set_special_effect) (omv_csi_t *csi, omv_csi_sde_t sde);
     int (*set_lens_correction) (omv_csi_t *csi, int enable, int radi, int coef);
-    int (*ioctl) (omv_csi_t *csi, int request, va_list ap);
+    int (*ioctl) (omv_csi_t *csi, int request, void *arg);
     int (*config) (omv_csi_t *csi, omv_csi_config_t config);
     int (*abort) (omv_csi_t *csi, bool fifo_flush, bool in_irq);
     int (*snapshot) (omv_csi_t *csi, image_t *image, uint32_t flags);
     int (*post_process) (omv_csi_t *csi, image_t *image, uint32_t flags);
+    // Returns the size of the sensor's frames, for frames larger than the image.
+    size_t (*get_framebuffer_size) (omv_csi_t *csi);
     int (*isp_reset) (omv_csi_t *csi);
 } omv_csi_t;
 
@@ -539,9 +752,27 @@ int omv_csi_get_rgb_gain_db(omv_csi_t *csi, float *r_gain_db, float *g_gain_db, 
 // Update RGB moving average struct.
 void omv_csi_stats_update(omv_csi_t *csi, uint32_t *r, uint32_t *g, uint32_t *b, uint32_t ms);
 
+#if defined(OMV_CSI_STATS_IMAGE_ENABLE)
+// Update RGB moving average struct from an RGB565 image. Pixels clipped in any channel or too dark are
+// skipped, and the rest are mapped back to sensor colors by undoing csi->stats_xform. Returns false if
+// too few pixels were usable, in which case the averages are held.
+bool omv_csi_stats_update_image(omv_csi_t *csi, const image_t *image, uint32_t ms);
+#endif // defined(OMV_CSI_STATS_IMAGE_ENABLE)
+
 // Get RGB moving average values.
-void omv_csi_get_stats(omv_csi_t *csi, uint32_t *r, uint32_t *g, uint32_t *b);
+void omv_csi_stats_get(omv_csi_t *csi, float *r, float *g, float *b);
+
+// Get the linear white balance gains to apply, derived from the RGB moving average values.
+void omv_csi_stats_get_gains(omv_csi_t *csi, float *r_gain, float *g_gain, float *b_gain);
+
+// Stats-based sensor ops for sensors that rely on the ISP for white balance.
+int omv_csi_stats_set_auto_whitebal(omv_csi_t *csi, int enable,
+                                    float r_gain_db, float g_gain_db, float b_gain_db);
+int omv_csi_stats_get_rgb_gain_db(omv_csi_t *csi, float *r_gain_db, float *g_gain_db, float *b_gain_db);
 #endif // defined(OMV_CSI_STATS_ENABLE)
+
+// Blends the table's matrices for the R/G/B averages and fades to unity at extreme luminance.
+bool omv_csi_ccm_compute(const omv_csi_ccm_table_t *table, const float rgb[3], float luminance, omv_csi_ccm_t *out);
 
 // Enable auto blc (black level calibration) or set from previous calibration.
 int omv_csi_set_auto_blc(omv_csi_t *csi, int enable, int *regs);
@@ -586,7 +817,11 @@ int omv_csi_set_special_effect(omv_csi_t *csi, omv_csi_sde_t sde);
 int omv_csi_set_lens_correction(omv_csi_t *csi, int enable, int radi, int coef);
 
 // IOCTL function
-int omv_csi_ioctl(omv_csi_t *csi, int request, ...);
+int omv_csi_ioctl(omv_csi_t *csi, int request, void *arg);
+
+// Sets the triggered mode and configures the frame sync pin for it. The pin is only
+// driven in the trigger out mode, so that an external device can drive it otherwise.
+void omv_csi_set_trigger_mode(omv_csi_t *csi, omv_csi_trigger_mode_t mode);
 
 // Set vsync callback function.
 int omv_csi_set_vsync_callback(omv_csi_t *csi, omv_csi_cb_t cb);

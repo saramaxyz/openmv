@@ -65,7 +65,7 @@ ci_build_target() {
         make -j$(nproc) -C docker TARGET=${BOARD}
     else
         make -j$(nproc) -C lib/micropython/mpy-cross
-        make -j$(nproc) TARGET=${1} PROFILE_ENABLE=${3} PROFILE_HASH=64
+        make -j$(nproc) TARGET=${1} PROFILE_ENABLE=${3} PROFILE_HASH=32
         # Copy artifacts if enabled
         if [ "$4" == "true" ]; then
             mv build/${1}/bin ${1}
@@ -135,6 +135,12 @@ ci_run_qemu_tests() {
         return 1
     fi
     return 0
+}
+
+########################################################################################
+# Run the host side unit tests (build tools), scripts/unittest/host/test_*.py
+ci_run_host_tests() {
+    python3 -m unittest discover -s scripts/unittest/host -p "test_*.py" -v
 }
 
 ########################################################################################

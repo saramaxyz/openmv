@@ -58,7 +58,6 @@ CFLAGS += -std=gnu11 \
 
 CFLAGS += -D$(MCU) \
           -D$(TARGET) \
-          -DARM_NN_TRUNCATE \
           -D__VFP_FP__ \
           -DUSE_FULL_LL_DRIVER \
           -DHSE_VALUE=$(OMV_HSE_VALUE)\
@@ -91,6 +90,11 @@ LDFLAGS += -Wl,--wrap=usbd_cdc_control \
            -Wl,--wrap=mp_hal_stdout_tx_strn
 endif
 
+# The Cortex-M7 data cache needs DMA regions aligned to their size for the MPU.
+ifeq ($(CPU),cortex-m7)
+LDSCRIPT_FLAGS += -DOMV_DMA_MPU_ALIGN
+endif
+
 ifneq ($(OMV_RAMFUNC_OBJS),)
 LDSCRIPT_FLAGS += -DOMV_RAMFUNC_EXC="$(addprefix *,$(OMV_RAMFUNC_OBJS))"
 LDSCRIPT_FLAGS += -DOMV_RAMFUNC_INC="$(foreach obj,$(OMV_RAMFUNC_OBJS),*$(obj)(.text.* .rodata.*);)"
@@ -108,6 +112,7 @@ MPY_CFLAGS += -DMICROPY_STREAMS_POSIX_API=1
 
 MPY_CFLAGS += -I$(MP_BOARD_CONFIG_DIR)
 MPY_CFLAGS += -I$(TOP_DIR)/$(MICROPY_DIR)/ports/stm32
+MPY_CFLAGS += -I$(TOP_DIR)/$(MICROPY_DIR)/ports/stm32/tinyusb_port
 MPY_CFLAGS += -I$(TOP_DIR)/$(MICROPY_DIR)/ports/stm32/usbdev/core/inc
 MPY_CFLAGS += -I$(TOP_DIR)/$(MICROPY_DIR)/ports/stm32/usbdev/class/inc
 
@@ -127,6 +132,7 @@ include protocol/protocol.mk
 include drivers/drivers.mk
 include lib/imlib/imlib.mk
 include lib/apriltag/apriltag.mk
+include lib/fusion.mk
 include lib/tflm/tflm.mk
 include lib/stai/stai.mk
 include ports/ports.mk

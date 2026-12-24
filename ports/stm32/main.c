@@ -87,6 +87,7 @@
 #include "omv_gpio.h"
 #include "omv_i2c.h"
 #include "omv_csi.h"
+#include "py_csi.h"
 #include "omv_protocol.h"
 #include "mp_utils.h"
 #include "framebuffer.h"
@@ -97,6 +98,7 @@
 
 #include "py_image.h"
 #include "py_fir.h"
+#include "py_protocol.h"
 #include "py_imu.h"
 #include "py_audio.h"
 
@@ -215,6 +217,12 @@ soft_reset:
     mp_init();
 
     // Initialise low-level sub-systems.
+    #if MICROPY_PY_PROTOCOL
+    py_protocol_init0();
+    #endif // MICROPY_PY_PROTOCOL
+    #if MICROPY_PY_CSI
+    py_csi_init0();
+    #endif // MICROPY_PY_CSI
     #if MICROPY_PY_FIR
     py_fir_init0();
     #endif // MICROPY_PY_FIR
@@ -234,6 +242,7 @@ soft_reset:
     uart_init0();
     omv_gpio_init0();
     framebuffer_init0();
+    py_font_init0();
     #if MICROPY_PY_CSI
     omv_csi_init0();
     #endif
@@ -244,6 +253,9 @@ soft_reset:
     sdcard_init();
     #endif
     rtc_init_start(false);
+    #if MICROPY_PY_MACHINE_MEM_BACKUP
+    machine_mem_backup_init();
+    #endif
     #if MICROPY_PY_LWIP
     // lwIP can only be initialized once, because the system timeout
     // list (next_timeout), is only ever reset by BSS clearing.
@@ -325,9 +337,11 @@ soft_reset:
     // Initialize OpenMV protocol
     omv_protocol_init_default();
 
-    // Run boot.py every reset and main.py on first soft-reset
-    if (pyexec_file_if_exists("boot.py") && first_soft_reset) {
+    // Run boot.py every reset and main.py on first soft-reset, followed by a soft-reset.
+    if (pyexec_file_if_exists("boot.py") && first_soft_reset &&
+        mp_import_stat("main.py") == MP_IMPORT_STAT_FILE) {
         pyexec_file_if_exists("main.py");
+        goto soft_reset_exit;
     }
 
     while (!omv_protocol_exec_script()) {
@@ -350,7 +364,7 @@ soft_reset:
         }
     }
 
-    // soft reset
+soft_reset_exit:
     mp_hal_set_interrupt_char(-1);
     mp_printf(MP_PYTHON_PRINTER, "MPY: soft reboot\n");
     omv_protocol_deinit();

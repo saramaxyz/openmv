@@ -39,6 +39,7 @@
 #include "umalloc.h"
 #include "array.h"
 #include "fmath.h"
+#include "font.h"
 #include "collections.h"
 #include "imlib_config.h"
 #include "board_config.h"
@@ -1236,12 +1237,14 @@ pixformat_t imlib_bayer_shift(pixformat_t pixfmt, int x, int y, bool transpose);
 void imlib_debayer_ycbcr(image_t *src, rectangle_t *roi, int8_t *Y0, int8_t *CB, int8_t *CR);
 void imlib_debayer_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixformat_t pixfmt, image_t *src);
 void imlib_debayer_image(image_t *dst, image_t *src);
-void imlib_debayer_image_awb(image_t *dst, image_t *src, bool fast, uint32_t r_out, uint32_t g_out, uint32_t b_out);
+void imlib_debayer_image_awb(image_t *dst, image_t *src, bool fast, float r_gain, float g_gain, float b_gain);
 
 // YUV Image Processing
 pixformat_t imlib_yuv_shift(pixformat_t pixfmt, int x);
 void imlib_deyuv_line(int x_start, int x_end, int y_row, void *dst_row_ptr, pixformat_t pixfmt, image_t *src);
 void imlib_deyuv_image(image_t *dst, image_t *src);
+void imlib_rgb565_to_nv12_rows(const uint16_t *row0, const uint16_t *row1, int n,
+                               uint8_t *y0, uint8_t *y1, uint8_t *uv);
 
 /* Color space functions */
 int8_t imlib_rgb565_to_l(uint16_t pixel);
@@ -1263,10 +1266,14 @@ void bmp_write_subimg(image_t *img, const char *path, rectangle_t *r);
 void imlib_hardware_jpeg_init();
 void imlib_hardware_jpeg_deinit();
 #endif
+#if (OMV_VENC_CODEC_ENABLE == 1)
+void imlib_hardware_venc_init();
+void imlib_hardware_venc_deinit();
+#endif
 void jpeg_get_mcu(image_t *src, int x_offset, int y_offset, int dx, int dy,
                   int8_t *Y0, int8_t *CB, int8_t *CR);
 void jpeg_decompress(image_t *dst, image_t *src);
-bool jpeg_compress(image_t *src, image_t *dst, int quality, bool realloc, jpeg_subsampling_t subsampling);
+int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t subsampling);
 bool jpeg_is_valid(image_t *img);
 int jpeg_clean_trailing_bytes(int bpp, uint8_t *data);
 void jpeg_read_geometry(file_t *fp, image_t *img, const char *path, jpg_read_settings_t *rs);
@@ -1274,7 +1281,7 @@ void jpeg_read_pixels(file_t *fp, image_t *img);
 void jpeg_read(image_t *img, const char *path);
 void jpeg_write(image_t *img, const char *path, int quality);
 void png_decompress(image_t *dst, image_t *src);
-bool png_compress(image_t *src, image_t *dst);
+int png_compress(image_t *src, image_t *dst);
 void png_read_geometry(file_t *fp, image_t *img, const char *path, png_read_settings_t *rs);
 void png_read_pixels(file_t *fp, image_t *img);
 void png_read(image_t *img, const char *path);
@@ -1409,21 +1416,9 @@ void imlib_draw_line(image_t *img, int x0, int y0, int x1, int y1, int c, int th
 void imlib_draw_rectangle(image_t *img, int rx, int ry, int rw, int rh, int c, int thickness, bool fill);
 void imlib_draw_circle(image_t *img, int cx, int cy, int r, int c, int thickness, bool fill);
 void imlib_draw_ellipse(image_t *img, int cx, int cy, int rx, int ry, int rotation, int c, int thickness, bool fill);
-void imlib_draw_string(image_t *img,
-                       int x_off,
-                       int y_off,
-                       const char *str,
-                       int c,
-                       float scale,
-                       int x_spacing,
-                       int y_spacing,
-                       bool mono_space,
-                       int char_rotation,
-                       bool char_hmirror,
-                       bool char_vflip,
-                       int string_rotation,
-                       bool string_hmirror,
-                       bool string_hflip);
+font_err_t imlib_draw_string(image_t *img, int x_off, int y_off, const char *str, const font_t *font,
+                             const font_layout_t *layout, int c, int stroke_c, int alpha, image_hint_t hint,
+                             float *transform);
 void imlib_draw_event_histogram(image_t *img, ec_event_t *ec_event, int num_events, int gain);
 void imlib_draw_image(image_t *dst_img,
                       image_t *src_img,
@@ -1441,6 +1436,28 @@ void imlib_draw_image(image_t *dst_img,
                       imlib_draw_row_callback_t callback,
                       void *callback_arg,
                       void *dst_row_override);
+#if (OMV_GPU_3D_ENABLE == 1)
+// 3D drawing (with the GPU, if OMV_GPU_3D_ENABLE), seen by a virtual camera: view is a 3x4 row-major
+// transform to its axes (x right, y down, z forward, mm), it has a focal length of focal pixels
+// and is centered on dst_img. If clear is true, dst_img is cleared to black first. Returns 0,
+// -1 if it can't be drawn (e.g. without a GPU that can), or -2 if out of memory.
+//
+// Draws a w x h grid of points (x, y, z mm) as a surface, back to front, textured with tex_img
+// at uv (the points' texture coordinates, in pixels): a quad between each 4 neighbours. Cells
+// aren't drawn with a point whose z is *invalid (if not NULL) or nearer than 10 mm to the
+// virtual camera, or if max_jump > 0, across depth steps (of the points' z) larger than
+// max_jump times their nearest point. With cull, cells seen from behind (mirrored on the screen,
+// for a grid of increasing x right and y down) aren't drawn, which is right for a closed surface.
+int imlib_draw_surface(image_t *dst_img, image_t *tex_img, const float *points, const float *uv,
+                       int w, int h, const float *view, float focal, const float *invalid, float max_jump,
+                       bool cull, bool clear);
+// Draws n cubes of size mm (centers are x, y, z mm), back to front, the sides that face the
+// virtual camera, shaded by how much they face it. If values isn't NULL, each cube's value
+// (0 to 1) picks its color in palette (256 RGB565 colors), otherwise cubes are gray. Faces
+// between cubes that touch on a grid of their size (e.g. an occupancy grid's) aren't drawn.
+int imlib_draw_voxels(image_t *dst_img, const float *centers, int n, float size, const float *view,
+                      float focal, const float *values, const uint16_t *palette, bool clear);
+#endif
 void imlib_flood_fill(image_t *img, int x, int y,
                       float seed_threshold, float floating_threshold,
                       int c, bool invert, bool clear_background, image_t *mask);

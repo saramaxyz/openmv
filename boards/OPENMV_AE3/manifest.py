@@ -3,11 +3,14 @@ add_library("openmv-lib", "$(OMV_LIB_DIR)")
 
 # Drivers
 require("lsm6dsox")
-freeze("$(OMV_LIB_DIR)/", "ssd1351.py")
-freeze("$(OMV_LIB_DIR)/", "pca9674a.py")
-freeze("$(OMV_LIB_DIR)/", "vl53l1x.py")
-freeze("$(OMV_LIB_DIR)/", "machine.py")
-freeze("$(OMV_LIB_DIR)/", "display.py")
+# Sarama: no frozen sdcard — ".frozen" precedes /rom/lib, and the app ships its own
+# sdcard.py (AE3 P11/P10 SD power cycling) in the OTA romfs.
+freeze ("$(OMV_LIB_DIR)/", "ssd1351.py")
+freeze ("$(OMV_LIB_DIR)/", "pca9674a.py")
+freeze ("$(OMV_LIB_DIR)/", "vl53l1x.py")
+freeze ("$(OMV_LIB_DIR)/", "machine.py")
+freeze ("$(OMV_LIB_DIR)/", "display.py")
+freeze ("$(OMV_LIB_DIR)/", "sensor.py")
 
 # Bluetooth
 require("aioble")

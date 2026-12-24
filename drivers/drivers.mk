@@ -96,6 +96,22 @@ CFLAGS += -I$(TOP_DIR)/drivers/dave2d/include
 $(BUILD)/drivers/dave2d/src/%.o: override CFLAGS += -Wno-unused-value
 endif   # D/AVE 2D / Alif port.
 
+# Ethos-U NPU core driver sources (all NPU variants, ETHOSU_MULTI_VARIANT).
+ifneq ($(filter -DETHOS_U,$(CFLAGS)),)
+DRIVER_SRC_C += $(addprefix ethosu/src/, \
+    ethosu_driver.c \
+    ethosu_pmu.c \
+    ethosu_backend_u55.c \
+    ethosu_backend_u65.c \
+    ethosu_backend_u85.c \
+    ethosu_pmu_u55.c \
+    ethosu_pmu_u65.c \
+    ethosu_pmu_u85.c \
+)
+
+CFLAGS += -I$(TOP_DIR)/drivers/ethosu/include
+endif   # ETHOS_U
+
 # Display driver sources
 ifeq ($(MICROPY_PY_DISPLAY), 1)
 DRIVER_SRC_C += $(addprefix display/src/, \
@@ -206,6 +222,7 @@ DRIVER_SRC_C += $(addprefix sensors/, \
     ps5520.c \
     paj6100.c \
     softcsi.c \
+    vl53l9cx.c \
 )
 CFLAGS += -I$(TOP_DIR)/drivers/sensors
 
@@ -237,6 +254,16 @@ CFLAGS += -DOMV_TOF_VL53L8CX_ENABLE=1
 CFLAGS += -I$(TOP_DIR)/drivers/vl53l8cx/include/
 endif
 
+# VL53L9CX driver sources
+ifeq ($(OMV_VL53L9CX_ENABLE), 1)
+DRIVER_SRC_C += $(addprefix vl53l9cx/src/, \
+    vl53l9.c \
+)
+
+CFLAGS += -DOMV_VL53L9CX_ENABLE=1
+CFLAGS += -I$(TOP_DIR)/drivers/vl53l9cx/include
+endif # OMV_VL53L9CX_ENABLE
+
 # WINC1500 Wi-Fi module sources
 ifeq ($(MICROPY_PY_WINC1500), 1)
 DRIVER_SRC_C += $(addprefix winc1500/src/, \
@@ -264,5 +291,56 @@ DRIVER_SRC_C += $(addprefix winc1500/src/, \
 )
 CFLAGS += -I$(TOP_DIR)/drivers/winc1500/include
 endif   # MICROPY_PY_WINC1500
+
+# VC8000 video encoder sources
+ifeq ($(OMV_VC8000_ENABLE), 1)
+DRIVER_SRC_C += $(addprefix vc8000/src/common/, \
+    encInputLineBuffer.c \
+    encasiccontroller.c \
+    encasiccontroller_v2.c \
+    encpreprocess.c \
+    encswhwregisters.c \
+)
+
+DRIVER_SRC_C += $(addprefix vc8000/src/h264/, \
+    H264Cabac.c \
+    H264CodeFrame.c \
+    H264Denoise.c \
+    H264EncApi.c \
+    H264Init.c \
+    H264Mad.c \
+    H264NalUnit.c \
+    H264PictureBuffer.c \
+    H264PictureParameterSet.c \
+    H264PutBits.c \
+    H264RateControl.c \
+    H264Sei.c \
+    H264SequenceParameterSet.c \
+    H264Slice.c \
+    H264TestId.c \
+    h264encapi_ext.c \
+)
+
+DRIVER_SRC_C += $(addprefix vc8000/src/jpeg/, \
+    EncJpeg.c \
+    EncJpegCodeFrame.c \
+    EncJpegInit.c \
+    EncJpegPutBits.c \
+    JpegEncApi.c \
+)
+
+CFLAGS += -DOMV_VC8000_ENABLE=1
+CFLAGS += -I$(TOP_DIR)/$(VC8000_DIR)/include
+CFLAGS += -I$(TOP_DIR)/$(VC8000_DIR)/src/common
+CFLAGS += -I$(TOP_DIR)/$(VC8000_DIR)/src/h264
+CFLAGS += -I$(TOP_DIR)/$(VC8000_DIR)/src/jpeg
+
+$(BUILD)/drivers/vc8000/src/%.o: override CFLAGS += \
+    -Wno-format \
+    -Wno-unused-function \
+    -Wno-incompatible-pointer-types \
+    -Wno-int-in-bool-context \
+    -Wno-unused-but-set-variable
+endif   # OMV_VC8000_ENABLE
 
 OMV_FIRM_OBJ += $(addprefix $(BUILD)/drivers/, $(DRIVER_SRC_C:.c=.o))

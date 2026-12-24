@@ -142,9 +142,10 @@
 #define OMV_GC_BLOCK0_SIZE                  (176K)
 #define OMV_GC_BLOCK1_MEMORY                DRAM    // Extra GC block 1.
 #define OMV_GC_BLOCK1_SIZE                  (2560K)
+#define OMV_FONT_CACHE_SIZE                 (32 * 1024) // Glyph cache for draw_string(), from the heap.
 #define OMV_UMA_BLOCK0_MEMORY               DRAM    // Default UMA pool.
 #define OMV_UMA_BLOCK0_SIZE                 (4M)
-#define OMV_UMA_BLOCK0_FLAGS                (0)
+#define OMV_UMA_BLOCK0_FLAGS                (UMA_DEFAULT)
 #define OMV_UMA_BLOCK1_MEMORY               SRAM0   // Fast UMA pool.
 #define OMV_UMA_BLOCK1_SIZE                 (480K)
 #define OMV_UMA_BLOCK1_FLAGS                (UMA_FAST | UMA_DTCM)

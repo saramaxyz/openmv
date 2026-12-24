@@ -31,12 +31,14 @@
 include $(OMV_BOARD_CONFIG_DIR)/board_config.mk
 
 LDSCRIPT  ?= alif
-BUILD := $(BUILD)/$(MCU_CORE)
+# override: a command-line BUILD= would otherwise defeat the per-core nesting.
+override BUILD := $(BUILD)/$(MCU_CORE)
 FIRMWARE := $(FIRMWARE)_$(MCU_CORE)
 DAVE2D_DIR=drivers/dave2d
 CORE_M55_HP := $(if $(filter M55_HP,$(MCU_CORE)),1,0)
 CPU_FREQ_HZ := $($(MCU_CORE)_CPU_FREQ_HZ)
-CMSIS_MCU_H := '<system_utils.h>'
+CMSIS_MCU_H := '<sys_utils.h>'
+ALIF_CMSIS_H := '"alif.h"'
 OPENMV_GIT_TAG := $(shell git -C $(TOP_DIR) describe --tags --dirty 2>/dev/null || echo "unknown")
 
 ROMFS_CONFIG := $(OMV_BOARD_CONFIG_DIR)/romfs_config.json
@@ -66,14 +68,15 @@ CFLAGS += -D__VFP_FP__ \
           -D$(MCU_CORE) \
           -DCORE_$(MCU_CORE)=1 \
           -D$(ARM_MATH) \
-          -DARM_NN_TRUNCATE \
           -DETHOS_U \
+          -DETHOSU_MULTI_VARIANT \
           -DPINS_AF_H=$(PINS_AF_H) \
           -DCMSIS_MCU_H=$(CMSIS_MCU_H) \
-          -DALIF_CMSIS_H=$(CMSIS_MCU_H) \
+          -DALIF_CMSIS_H=$(ALIF_CMSIS_H) \
           -DOMV_CPU_FREQ_HZ=$(CPU_FREQ_HZ) \
           -DOMV_NOSYS_STUBS_ENABLE=1 \
           -DTUSB_ALIF_NO_IRQ_CFG \
+          -DCFG_TUD_TASK_QUEUE_SZ=128 \
           -DWITH_MM_FIXED_RANGE #WITH_MM_DYNAMIC -DNO_MSIZE
 ifeq ($(MCU_CORE),M55_HP)
 CFLAGS += -DRTE_LPUART_SELECT_DMA0=1 \
@@ -91,8 +94,7 @@ CLANG_FLAGS = -fshort-enums \
               -Wno-shift-count-overflow \
               -Wno-ignored-optimization-argument \
               -Wno-unused-command-line-argument \
-              -D__ARMCC_VERSION=6100100 \
-              -DALIF_CMSIS_H=$(CMSIS_MCU_H) \
+              -DALIF_CMSIS_H=$(ALIF_CMSIS_H) \
               $(filter-out -march% -fdisable-rtl%,$(CFLAGS))
 
 OMV_CFLAGS += -I$(TOP_DIR)
@@ -158,13 +160,15 @@ endif
 
 # Firmware objects from .mk files.
 include lib/cmsis/cmsis.mk
-include lib/alif/alif.mk
+include $(HAL_DIR)/alif.mk
 include common/common.mk
 include protocol/protocol.mk
 include drivers/drivers.mk
 include lib/imlib/imlib.mk
 include lib/apriltag/apriltag.mk
+include lib/fusion.mk
 include lib/tflm/tflm.mk
+include lib/torch/torch.mk
 include ports/ports.mk
 MPY_MAKE_FILE = -f alif.mk
 MPY_MAKE_TARGET = obj
@@ -172,7 +176,7 @@ include common/micropy.mk
 
 # Libraries
 ifeq ($(MICROPY_PY_ML_TFLM), 1)
-LIBS += $(TOP_DIR)/$(TENSORFLOW_DIR)/libtflm/lib/libtflm-$(CPU)-u55-release.a
+LIBS += $(TOP_DIR)/$(TENSORFLOW_DIR)/libtflm/lib/libtflm-$(CPU)-ethosu-release.a
 endif
 
 ###################################################

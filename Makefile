@@ -88,6 +88,7 @@ export CUBEAI_DIR=cubeai
 export CMSIS_DIR=lib/cmsis
 export MICROPY_DIR=lib/micropython
 export NEMA_DIR=drivers/nema
+export VC8000_DIR=drivers/vc8000
 export LIBPDM_DIR=lib/libpdm
 export TENSORFLOW_DIR=lib/tflm
 export COMMON_DIR=common
@@ -145,7 +146,7 @@ endif
 CFLAGS += -DOMV_PROFILER_ENABLE=1
 CFLAGS += -DOMV_PROFILER_HASH_SIZE=$(PROFILE_HASH)
 CFLAGS += -DOMV_PROFILER_IRQ_ENABLE=$(PROFILE_IRQ)
-CFLAGS += -finstrument-functions-exclude-file-list=lib/cmsis,lib/stm32,/lib/mimxrt,lib/alif,simd.h
+CFLAGS += -finstrument-functions-exclude-file-list=lib/cmsis,lib/stm32,/lib/mimxrt,lib/alif-dfp,simd.h
 endif
 
 # Include OpenMV board config first to set the port.

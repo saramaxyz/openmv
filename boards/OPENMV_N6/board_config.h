@@ -32,7 +32,11 @@
 // GPU Configuration
 #define OMV_GPU_ENABLE                      (1)
 #define OMV_GPU_NEMA                        (1)
+#define OMV_GPU_3D_ENABLE                   (1)
 #define OMV_GPU_NEMA_BUFFER_SIZE            (32 * 1024)
+
+// VENC Configuration
+#define OMV_VENC_CODEC_ENABLE               (1)
 
 #define OMV_OV7725_ENABLE                   (1)
 #define OMV_OV7725_PLL_CONFIG               (0x41) // x4
@@ -48,7 +52,7 @@
 
 #define OMV_LEPTON_ENABLE                   (1)
 #define OMV_PAG7936_ENABLE                  (1)
-#define OMV_PAG7936_MIPI_CSI2               (1)
+#define OMV_PAG7936_BLC_SLOPE               (0.22f)
 #define OMV_SOFTCSI_ENABLE                  (1)
 #define OMV_PS5520_ENABLE                   (1)
 
@@ -116,8 +120,9 @@
 #define OMV_RCC_IC14_SOURCE                 (RCC_ICCLKSOURCE_PLL1)
 #define OMV_RCC_IC14_CLKDIV                 (8)
 
+// 160MHz for I3C2: the 8MHz push-pull clock is a whole number of cycles (20).
 #define OMV_RCC_IC15_SOURCE                 (RCC_ICCLKSOURCE_PLL1)
-#define OMV_RCC_IC15_CLKDIV                 (16)
+#define OMV_RCC_IC15_CLKDIV                 (5)
 
 #define OMV_RCC_IC17_SOURCE                 (RCC_ICCLKSOURCE_PLL3)
 #define OMV_RCC_IC17_CLKDIV                 (4)
@@ -126,6 +131,7 @@
 #define OMV_RCC_IC18_CLKDIV                 (60)
 
 #define OMV_OSC_I2C3_SOURCE                 (RCC_I2C3CLKSOURCE_IC10)
+#define OMV_OSC_I3C2_SOURCE                 (RCC_I3C2CLKSOURCE_IC15)
 #define OMV_OSC_SPI5_SOURCE                 (RCC_SPI5CLKSOURCE_IC14)
 #define OMV_OSC_USART2_SOURCE               (RCC_USART2CLKSOURCE_IC14)
 
@@ -158,11 +164,12 @@
 #define OMV_GC_BLOCK0_SIZE                  (1M)
 #define OMV_GC_BLOCK1_MEMORY                DRAM   // Main GC block
 #define OMV_GC_BLOCK1_SIZE                  (24M)
+#define OMV_FONT_CACHE_SIZE                 (32 * 1024) // Glyph cache for draw_string(), from the heap.
 #define OMV_UMA_BLOCK0_MEMORY               DRAM   // Default UMA pool.
 #define OMV_UMA_BLOCK0_SIZE                 (31M)
-#define OMV_UMA_BLOCK0_FLAGS                (0)
+#define OMV_UMA_BLOCK0_FLAGS                (UMA_EXTERNAL | UMA_DEFAULT)
 #define OMV_UMA_BLOCK1_MEMORY               SRAM1  // Fast UMA pool.
-#define OMV_UMA_BLOCK1_SIZE                 (590K)
+#define OMV_UMA_BLOCK1_SIZE                 (580K)
 #define OMV_UMA_BLOCK1_FLAGS                (UMA_FAST | UMA_DTCM)
 #define OMV_UMA_BLOCK2_MEMORY               DTCM   // DTCM UMA pool.
 #define OMV_UMA_BLOCK2_SIZE                 (128K)
@@ -223,6 +230,21 @@
 #define OMV_I2C4_SCL_PIN                    (&omv_pin_E13_I2C4)
 #define OMV_I2C4_SDA_PIN                    (&omv_pin_E14_I2C4)
 
+// Physical I3C buses.
+
+// I3C bus 2 (shares pins with I2C3)
+#define OMV_I3C2_ID                         (6)
+#define OMV_I3C2_SCL_PIN                    (&omv_pin_A8_I3C2)
+#define OMV_I3C2_SDA_PIN                    (&omv_pin_A9_I3C2)
+#define OMV_I3C2_DMA_CHANNEL_CR             (HPDMA1_Channel9)
+#define OMV_I3C2_DMA_CHANNEL_TX             (HPDMA1_Channel10)
+#define OMV_I3C2_DMA_CHANNEL_RX             (HPDMA1_Channel11)
+// The camera module's level shifters need a longer SCL high time for DAA,
+// and a slower push-pull clock to stay reliable while the PAG7936 shares
+// the bus. At 10 MHz, long frame reads end early about once a minute.
+#define OMV_I3C_DAA_SCL_HIGH_MIN_NS         (200)
+#define OMV_I3C_PP_FREQUENCY                (8000000)
+
 // Physical SPI buses.
 
 // SPI bus 2
@@ -267,6 +289,11 @@
 // CSI I2C bus
 #define OMV_CSI_I2C_ID                      (OMV_I2C3_ID)
 #define OMV_CSI_I2C_SPEED                   (OMV_I2C_SPEED_STANDARD)
+
+// CSI I3C bus, used if I3C sensors are detected.
+#define OMV_CSI_I3C_ID                      (OMV_I3C2_ID)
+#define OMV_CSI_I3C_SPEED                   (OMV_I2C_SPEED_FULL)
+#define OMV_CSI_TOF_ENABLE                  (1)
 
 // FIR I2C bus
 #define OMV_FIR_I2C_ID                      (OMV_I2C2_ID)
@@ -318,7 +345,10 @@
 #define OMV_CSI_HW_CROP_ENABLE              (1)
 #define OMV_CSI_MAX_DEVICES                 (3)
 #define OMV_CSI_STATS_ENABLE                (1)
+#define OMV_CSI_STATS_IMAGE_ENABLE          (1)
 #define OMV_CSI_HW_SCALE_ENABLE             (1)
+#define OMV_CSI_HW_CCM_ENABLE               (1)
+#define OMV_CSI_HW_BLC_ENABLE               (1)
 
 #define OMV_CSI_D0_PIN                      (&omv_pin_A1_DCMI)
 #define OMV_CSI_D1_PIN                      (&omv_pin_A10_DCMI)

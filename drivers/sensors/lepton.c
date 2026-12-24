@@ -42,6 +42,7 @@
 #include "LEPTON_OEM.h"
 #include "LEPTON_RAD.h"
 #include "LEPTON_I2C_Reg.h"
+#include "lepton.h"
 
 #define LEPTON_BOOT_TIMEOUT        (3000)
 #define LEPTON_COLD_BOOT_DELAY     (2000)
@@ -69,6 +70,8 @@ typedef struct lepton_state {
     bool radiometry;
     bool high_temp_mode;
     bool measurement_mode;
+    // Set while a frame is read as temperatures.
+    float *temps;
     LEP_CAMERA_PORT_DESC_T port;
 } lepton_state_t;
 
@@ -162,8 +165,9 @@ static int set_lens_correction(omv_csi_t *csi, int enable, int radi, int coef) {
     return 0;
 }
 
-static int ioctl(omv_csi_t *csi, int request, va_list ap) {
+static int ioctl(omv_csi_t *csi, int request, void *arg) {
     int ret = 0;
+    lepton_ioctl_arg_t *a = arg;
 
     if ((!lepton.h_res) || (!lepton.v_res)) {
         return -1;
@@ -171,66 +175,55 @@ static int ioctl(omv_csi_t *csi, int request, va_list ap) {
 
     switch (request) {
         case OMV_CSI_IOCTL_LEPTON_GET_WIDTH: {
-            int *width = va_arg(ap, int *);
-            *width = lepton.h_res;
+            a->ivalue = lepton.h_res;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_GET_HEIGHT: {
-            int *height = va_arg(ap, int *);
-            *height = lepton.v_res;
+            a->ivalue = lepton.v_res;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_GET_RADIOMETRY: {
-            int *type = va_arg(ap, int *);
-            *type = lepton.radiometry;
+            a->ivalue = lepton.radiometry;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_GET_REFRESH: {
-            int *refresh = va_arg(ap, int *);
-            *refresh = (lepton.h_res == 80) ? 27 : 9;
+            a->ivalue = (lepton.h_res == 80) ? 27 : 9;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_GET_RESOLUTION: {
-            int *resolution = va_arg(ap, int *);
-            *resolution = lepton.radiometry ? 16 : 14;
+            a->ivalue = lepton.radiometry ? 16 : 14;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_RUN_COMMAND: {
-            int command = va_arg(ap, int);
-            ret = (LEP_RunCommand(&lepton.port, command) == LEP_OK) ? 0 : -1;
+            ret = (LEP_RunCommand(&lepton.port, a->ivalue) == LEP_OK) ? 0 : -1;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_SET_ATTRIBUTE: {
-            int command = va_arg(ap, int);
-            uint16_t *data = va_arg(ap, uint16_t *);
-            size_t data_len = va_arg(ap, size_t);
-            ret = (LEP_SetAttribute(&lepton.port, command, (LEP_ATTRIBUTE_T_PTR) data, data_len) == LEP_OK) ? 0 : -1;
+            ret = (LEP_SetAttribute(&lepton.port, a->attr.command,
+                                    (LEP_ATTRIBUTE_T_PTR) a->attr.data, a->attr.len) == LEP_OK) ? 0 : -1;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_GET_ATTRIBUTE: {
-            int command = va_arg(ap, int);
-            uint16_t *data = va_arg(ap, uint16_t *);
-            size_t data_len = va_arg(ap, size_t);
-            ret = (LEP_GetAttribute(&lepton.port, command, (LEP_ATTRIBUTE_T_PTR) data, data_len) == LEP_OK) ? 0 : -1;
+            ret = (LEP_GetAttribute(&lepton.port, a->attr.command,
+                                    (LEP_ATTRIBUTE_T_PTR) a->attr.data, a->attr.len) == LEP_OK) ? 0 : -1;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_GET_FPA_TEMP: {
-            int *temp = va_arg(ap, int *);
             LEP_SYS_FPA_TEMPERATURE_KELVIN_T tfpa;
             ret = (LEP_GetSysFpaTemperatureKelvin(&lepton.port, &tfpa) == LEP_OK) ? 0 : -1;
-            *temp = tfpa;
+            a->fvalue = (tfpa / 100.0f) - 273.15f;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_GET_AUX_TEMP: {
-            int *temp = va_arg(ap, int *);
             LEP_SYS_AUX_TEMPERATURE_KELVIN_T taux;
             ret = (LEP_GetSysAuxTemperatureKelvin(&lepton.port, &taux) == LEP_OK) ? 0 : -1;
-            *temp = taux;
+            a->fvalue = (taux / 100.0f) - 273.15f;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_SET_MODE: {
-            int measurement_mode_in = va_arg(ap, int);
-            int high_temp_mode_in = va_arg(ap, int);
+            int measurement_mode_in = a->mode.measurement;
+            // Not passed (-1) means off.
+            int high_temp_mode_in = (a->mode.high_temp > 0);
             if (lepton.measurement_mode != measurement_mode_in ||
                 lepton.high_temp_mode != high_temp_mode_in) {
                 lepton.measurement_mode = measurement_mode_in;
@@ -240,27 +233,39 @@ static int ioctl(omv_csi_t *csi, int request, va_list ap) {
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_GET_MODE: {
-            int *measurement_mode_out = va_arg(ap, int *);
-            int *high_temp_mode_out = va_arg(ap, int *);
-            *measurement_mode_out = lepton.measurement_mode;
-            *high_temp_mode_out = lepton.high_temp_mode;
+            a->mode.measurement = lepton.measurement_mode;
+            a->mode.high_temp = lepton.high_temp_mode;
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_SET_RANGE: {
-            float *arg_min_temp = va_arg(ap, float *);
-            float *arg_max_temp = va_arg(ap, float *);
             float min_temp_range = (lepton.high_temp_mode) ? LEPTON_MIN_TEMP_HIGH : LEPTON_MIN_TEMP_NORM;
             float max_temp_range = (lepton.high_temp_mode) ? LEPTON_MAX_TEMP_HIGH : LEPTON_MAX_TEMP_NORM;
             // Don't use clamp here, the order of comparison is important.
-            lepton.min_temp = IM_MAX(IM_MIN(*arg_min_temp, *arg_max_temp), min_temp_range);
-            lepton.max_temp = IM_MIN(IM_MAX(*arg_max_temp, *arg_min_temp), max_temp_range);
+            lepton.min_temp = IM_MAX(IM_MIN(a->range.min, a->range.max), min_temp_range);
+            lepton.max_temp = IM_MIN(IM_MAX(a->range.max, a->range.min), max_temp_range);
             break;
         }
         case OMV_CSI_IOCTL_LEPTON_GET_RANGE: {
-            float *ptr_min_temp = va_arg(ap, float *);
-            float *ptr_max_temp = va_arg(ap, float *);
-            *ptr_min_temp = lepton.min_temp;
-            *ptr_max_temp = lepton.max_temp;
+            a->range.min = lepton.min_temp;
+            a->range.max = lepton.max_temp;
+            break;
+        }
+        case OMV_CSI_IOCTL_LEPTON_READ_TEMPS: {
+            image_t image;
+
+            // Without measurement mode the frames are AGC levels, not temperatures.
+            if (!lepton.measurement_mode) {
+                ret = OMV_CSI_ERROR_INVALID_ARGUMENT;
+                break;
+            }
+
+            lepton.temps = a->temps;
+            ret = omv_csi_snapshot(csi, &image, OMV_CSI_FLAG_NO_POST | OMV_CSI_FLAG_NO_UPDATE);
+            lepton.temps = NULL;
+
+            // The frame isn't rendered, so keep the IDE from showing it when
+            // the next snapshot releases it.
+            csi->fb->pixfmt = PIXFORMAT_INVALID;
             break;
         }
         default: {
@@ -270,6 +275,29 @@ static int ioctl(omv_csi_t *csi, int request, va_list ap) {
     }
 
     return ret;
+}
+
+// Converts a frame to temperatures in Celsius, with the mirror, flip and transpose
+// of the image. Radiometric frames are in 0.01 Kelvin, others are relative to the
+// focal plane array temperature.
+static void lepton_fill_temps(float *temps, const uint16_t *raw, int kelvin, bool transpose) {
+    int w = lepton.h_res;
+    int h = lepton.v_res;
+
+    for (int y = 0; y < h; y++) {
+        int y_dst = lepton.vflip ? (h - 1 - y) : y;
+
+        for (int x = 0; x < w; x++) {
+            int x_dst = lepton.hmirror ? (w - 1 - x) : x;
+            int value = raw[y * w + x];
+
+            if (!lepton.radiometry) {
+                value = (value - 8192) + kelvin;
+            }
+
+            temps[transpose ? (x_dst * h + y_dst) : (y_dst * w + x_dst)] = (value * 0.01f) - 273.15f;
+        }
+    }
 }
 
 static int lepton_config(omv_csi_t *csi, bool measurement_mode, bool high_temp_mode) {
@@ -307,6 +335,8 @@ static int lepton_config(omv_csi_t *csi, bool measurement_mode, bool high_temp_m
     LEP_SYS_GAIN_MODE_E gain_mode = high_temp_mode ? LEP_SYS_GAIN_MODE_LOW : LEP_SYS_GAIN_MODE_HIGH;
 
     bool hasSetSysGainMode = csi->chip_id == LEPTON_3_5 ||
+                             csi->chip_id == LEPTON_UW ||
+                             csi->chip_id == LEPTON_3_1R ||
                              csi->chip_id == LEPTON_3_0 ||
                              csi->chip_id == LEPTON_2_5;
 
@@ -377,6 +407,10 @@ static int config(omv_csi_t *csi, omv_csi_config_t config) {
         // 01/00 == Shutter/NoShutter
         if (!strncmp(part.value, "500-0771", 8)) {
             csi->chip_id = LEPTON_3_5;
+        } else if (!strncmp(part.value, "500-1387", 8)) {
+            csi->chip_id = LEPTON_UW;
+        } else if (!strncmp(part.value, "500-0758", 8)) {
+            csi->chip_id = LEPTON_3_1R;
         } else if (!strncmp(part.value, "500-0726", 8)) {
             csi->chip_id = LEPTON_3_0;
         } else if (!strncmp(part.value, "500-0763", 8)) {
@@ -448,6 +482,11 @@ static int snapshot(omv_csi_t *csi, image_t *image, uint32_t flags) {
         if (LEP_GetSysFpaTemperatureKelvin(&lepton.port, &kelvin) != LEP_OK) {
             return OMV_CSI_ERROR_IO_ERROR;
         }
+    }
+
+    if (lepton.temps) {
+        lepton_fill_temps(lepton.temps, (uint16_t *) fb_image.data, kelvin, csi->transpose);
+        return 0;
     }
 
     image_t temp = {

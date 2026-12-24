@@ -37,13 +37,22 @@
 #include "shared/readline/readline.h"
 #include "shared/runtime/gchelper.h"
 #include "shared/runtime/pyexec.h"
+#include "extmod/modmachine.h"
+#include "extmod/modnetwork.h"
 
 #include "board_config.h"
 #include "mp_utils.h"
 #include "file_utils.h"
 #include "umalloc.h"
 #include "framebuffer.h"
+#include "py_image.h"
 #include "omv_csi.h"
+#include "py_csi.h"
+
+#if MICROPY_PY_LWIP
+#include "lwip/init.h"
+#include "lwip/apps/mdns.h"
+#endif
 
 extern int qemu_npu_init(void);
 
@@ -54,15 +63,28 @@ int main(int argc, char **argv) {
     qemu_npu_init();
     #endif
 
+    #if MICROPY_PY_LWIP
+    // lwIP can't be reinitialized due to BSS system timeout list.
+    lwip_init();
+    #if LWIP_MDNS_RESPONDER
+    mdns_resp_init();
+    #endif
+    mod_network_lwip_init();
+    #endif
+
 soft_reset:
     // Initialise stack extents and GC heap.
     extern uint8_t _estack, _sstack, _heap_start, _heap_end;
     mp_init_gc_stack(&_sstack, &_estack, &_heap_start, &_heap_end, 1024);
 
     mp_init();
+    #if MICROPY_PY_CSI
+    py_csi_init0();
+    #endif // MICROPY_PY_CSI
 
     uma_init();
     framebuffer_init0();
+    py_font_init0();
 
     imlib_init();
 
@@ -72,6 +94,10 @@ soft_reset:
     if (first_soft_reset) {
         omv_csi_init();
     }
+    #endif
+
+    #if MICROPY_PY_NETWORK
+    mod_network_init();
     #endif
 
     for (;;) {
@@ -88,6 +114,9 @@ soft_reset:
 
     mp_printf(&mp_plat_print, "MPY: soft reboot\n");
     imlib_deinit();
+    #if MICROPY_PY_NETWORK
+    mod_network_deinit();
+    #endif
     gc_sweep_all();
     mp_deinit();
     first_soft_reset = false;

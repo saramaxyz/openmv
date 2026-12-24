@@ -35,8 +35,11 @@
 #include "irq.h"
 #include "stm_dma.h"
 
+#if (OMV_VENC_CODEC_ENABLE == 1)
+#include "jpegencapi.h"
+#endif // OMV_VENC_CODEC_ENABLE
+
 #define JPEG_CODEC_TIMEOUT          (1000)
-#define JPEG_ALLOC_PADDING          ((__SCB_DCACHE_LINE_SIZE) * 4)
 #define JPEG_OUTPUT_CHUNK_SIZE      (512) // The minimum output buffer size is 2x this - so 1KB.
 #define JPEG_MAX_MDMA_BLOCK_SIZE    (65536UL) // Maximum bytes MDMA can transfer at once.
 #define JPEG_INPUT_FIFO_BYTES       (32)
@@ -72,6 +75,171 @@ static const uint8_t JPEG_APP0[] = {
     0x00, // Ythumbnail 0
     0xFF, 0xFE // COM
 };
+
+#if (OMV_VENC_CODEC_ENABLE == 1)
+// HW constraints:
+// width  must be multiple of 4, in range [96, 8176]
+// height must be multiple of 2, in range [32, 8176]
+//
+#define JPEG_ERR_UNSUPPORTED    (-1)    // Format/dimensions not supported, try another encoder.
+#define JPEG_ERR_FAILED         (-2)    // Encoder or hardware error.
+#define JPEG_ERR_OVERFLOW       (-3)    // Output buffer too small for the encoded image.
+
+// Returns 0 on success, or one of the negative error codes above. The output
+// buffer is freed on failure, if it was allocated here.
+static int jpeg_compress_vc8000(image_t *src, image_t *dst, int quality, jpeg_subsampling_t subsampling) {
+    JpegEncFrameType frameType;
+
+    switch (src->pixfmt) {
+        case PIXFORMAT_RGB565:
+            frameType = JPEGENC_RGB565;
+            break;
+        case PIXFORMAT_YVU422: // matches YUV422 format for vc8000
+            frameType = JPEGENC_YUV422_INTERLEAVED_YUYV;
+            break;
+        default:
+            return JPEG_ERR_UNSUPPORTED;
+    }
+
+    // This encoder is built without JPEGENC_422_MODE_SUPPORTED, so it always encodes
+    // in 4:2:0 mode and ignores cfg.codingMode. Let the HW codec, which supports the
+    // other modes, handle anything else that's explicitly requested.
+    if ((subsampling != JPEG_SUBSAMPLING_AUTO) && (subsampling != JPEG_SUBSAMPLING_420)) {
+        return JPEG_ERR_UNSUPPORTED;
+    }
+
+    if ((src->w & 3) || (src->w < 96) || (8176 < src->w) ||
+        (src->h & 1) || (src->h < 32) || (8176 < src->h)) {
+        return JPEG_ERR_UNSUPPORTED;
+    }
+
+    uint32_t alloc_size = dst->size;
+    bool owned = false;
+
+    JpegEncCfg cfg = {
+        .inputWidth = (u32) src->w,
+        .inputHeight = (u32) src->h,
+        .codingWidth = (u32) src->w,
+        .codingHeight = (u32) src->h,
+        .xOffset = 0,
+        .yOffset = 0,
+        .frameType = frameType,
+        .qLevel = quality / 10,
+        .restartInterval = 0,
+        .codingType = JPEGENC_WHOLE_FRAME,
+        .codingMode = JPEGENC_420_MODE,
+        .rotation = JPEGENC_ROTATE_0,
+        .unitsType = JPEGENC_DOTS_PER_INCH,
+        .markerType = JPEGENC_SINGLE_MARKER,
+        .xDensity = 72,
+        .yDensity = 72,
+    };
+
+    int jpeg_error = 0;
+    JpegEncInst inst = {};
+
+    if (JpegEncInit(&cfg, &inst) != JPEGENC_OK) {
+        jpeg_error = JPEG_ERR_FAILED;
+        goto exit_cleanup;
+    }
+
+    if (JpegEncSetPictureSize(inst, &cfg) != JPEGENC_OK) {
+        jpeg_error = JPEG_ERR_FAILED;
+        goto exit_cleanup;
+    }
+
+    // Allocate the output buffer, after the encoder allocs.
+    if (!dst->data) {
+        dst->size = IMLIB_IMAGE_MAX_SIZE(uma_avail(0));
+        dst->data = uma_malloc(dst->size, UMA_CACHE);
+        alloc_size = dst->size;
+        owned = true;
+    }
+
+    JpegEncIn encIn = {
+        .busLum = (size_t) src->data,
+        .busCb = 0,
+        .busCr = 0,
+        .pOutBuf = (u8 *) dst->data,
+        .busOutBuf = (size_t) dst->data,
+        .outBufSize = (u32) dst->size,
+        .frameHeader = 1,
+    };
+
+    JpegEncOut encOut = {};
+    JpegEncRet ret = JPEGENC_RESTART_INTERVAL;
+
+    // Clean src for vc8000.
+    SCB_CleanDCache_by_Addr((uint32_t *) src->data, image_size(src));
+
+    // Drop any writes to dest.
+    SCB_InvalidateDCache_by_Addr((uint32_t *) dst->data, dst->size);
+
+    for (mp_uint_t tickstart = mp_hal_ticks_ms(); ret == JPEGENC_RESTART_INTERVAL; ) {
+        mp_uint_t elapsed = mp_hal_ticks_ms() - tickstart;
+
+        if (elapsed > JPEG_CODEC_TIMEOUT) {
+            jpeg_error = JPEG_ERR_FAILED;
+            goto exit_cleanup;
+        }
+
+        ret = JpegEncEncode(inst, &encIn, &encOut, NULL, NULL);
+
+        // Retry on errors that may be transient due to HW state (e.g. bus error or timeout).
+        if (ret == JPEGENC_HW_BUS_ERROR || ret == JPEGENC_HW_TIMEOUT) {
+            JpegEncRelease(inst);
+
+            if (JpegEncInit(&cfg, &inst) != JPEGENC_OK) {
+                jpeg_error = JPEG_ERR_FAILED;
+                goto exit_cleanup;
+            }
+
+            if (JpegEncSetPictureSize(inst, &cfg) != JPEGENC_OK) {
+                jpeg_error = JPEG_ERR_FAILED;
+                goto exit_cleanup;
+            }
+
+            continue;
+        }
+
+        if (ret == JPEGENC_OUTPUT_BUFFER_OVERFLOW) {
+            jpeg_error = JPEG_ERR_OVERFLOW;
+            goto exit_cleanup;
+        }
+
+        if (ret != JPEGENC_FRAME_READY && ret != JPEGENC_RESTART_INTERVAL) {
+            jpeg_error = JPEG_ERR_FAILED;
+            goto exit_cleanup;
+        }
+    }
+
+    dst->size = encOut.jfifSize;
+
+    // Drop any speculative reads of dest.
+    SCB_InvalidateDCache_by_Addr((uint32_t *) dst->data, dst->size);
+
+    // Clean trailing data after 0xFFD9 at the end of the jpeg byte stream.
+    dst->size = jpeg_clean_trailing_bytes(dst->size, dst->data);
+
+    // Trim the unused tail of the buffer.
+    if (owned && ((alloc_size - dst->size) >= 1024)) {
+        // Shrinking a block resizes it in place, so this can't fail.
+        dst->data = uma_realloc(dst->data, dst->size, UMA_CACHE);
+    }
+
+exit_cleanup:
+
+    JpegEncRelease(inst);
+
+    if (jpeg_error && owned) {
+        uma_free(dst->data);
+        dst->size = 0;
+        dst->data = NULL;
+    }
+
+    return jpeg_error;
+}
+#endif // OMV_VENC_CODEC_ENABLE
 
 void JPEG_IRQHandler() {
     IRQ_ENTER(JPEG_IRQn);
@@ -129,7 +297,19 @@ static void jpeg_compress_data_ready(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOu
     }
 }
 
-bool jpeg_compress(image_t *src, image_t *dst, int quality, bool realloc, jpeg_subsampling_t subsampling) {
+int jpeg_compress(image_t *src, image_t *dst, int quality, jpeg_subsampling_t subsampling) {
+    if (src->is_compressed) {
+        return -1;
+    }
+
+    #if (OMV_VENC_CODEC_ENABLE == 1)
+    // Try VC8000 first, and fall through to the HW codec if it can't encode this image.
+    int vc = jpeg_compress_vc8000(src, dst, quality, subsampling);
+    if (vc != JPEG_ERR_UNSUPPORTED) {
+        return (vc == 0) ? 0 : -1;
+    }
+    #endif // OMV_VENC_CODEC_ENABLE
+
     HAL_JPEG_RegisterGetDataCallback(&JPEG_state.jpeg_descr, jpeg_compress_get_data);
     HAL_JPEG_RegisterDataReadyCallback(&JPEG_state.jpeg_descr, jpeg_compress_data_ready);
 
@@ -162,7 +342,7 @@ bool jpeg_compress(image_t *src, image_t *dst, int quality, bool realloc, jpeg_s
                 JPEG_Info.ChromaSubsampling = JPEG_422_SUBSAMPLING;
             } else if (subsampling == JPEG_SUBSAMPLING_420) {
                 // not supported
-                return true;
+                return -1;
             }
             break;
         default:
@@ -178,22 +358,18 @@ bool jpeg_compress(image_t *src, image_t *dst, int quality, bool realloc, jpeg_s
     int src_w_mcus_bytes = src_w_mcus * mcu_size;
     int src_w_mcus_bytes_2 = src_w_mcus_bytes * 2;
 
-    // If dst->data == NULL then we need to allocate space for the payload which will be freed
-    // by the caller. We have to alloc this memory for all cases if we return from the method.
+    uint32_t alloc_size = dst->size;
+    bool owned = false;
+    bool jpeg_overflow = false;
+
+    uint8_t *mcu_row_buffer = uma_malloc(src_w_mcus_bytes_2, UMA_FAST | UMA_CACHE);
+
+    // Allocate the output buffer, after the MCU row buffer.
     if (!dst->data) {
-        uint32_t avail = uma_avail(0);
-        uint32_t space = src_w_mcus_bytes_2 + JPEG_ALLOC_PADDING;
-
-        if (avail < space) {
-            uma_fail();
-        }
-
-        dst->size = IMLIB_IMAGE_MAX_SIZE(avail - space);
+        dst->size = IMLIB_IMAGE_MAX_SIZE(uma_avail(0));
         dst->data = uma_malloc(dst->size, UMA_CACHE);
-    }
-
-    if (src->is_compressed) {
-        return true;
+        alloc_size = dst->size;
+        owned = true;
     }
 
     // Compute size of the APP0 header with cache alignment padding.
@@ -203,7 +379,8 @@ bool jpeg_compress(image_t *src, image_t *dst, int quality, bool realloc, jpeg_s
     int app0_total_size = app0_size + app0_padding_size;
 
     if (dst->size < app0_total_size) {
-        return true; // overflow
+        jpeg_overflow = true;
+        goto exit_cleanup;
     }
 
     // Adjust JPEG size and address by app0 header size.
@@ -212,17 +389,14 @@ bool jpeg_compress(image_t *src, image_t *dst, int quality, bool realloc, jpeg_s
 
     // Destination is too small.
     if (dst->size < (JPEG_OUTPUT_CHUNK_SIZE * 2)) {
-        return true; // overflow
+        jpeg_overflow = true;
+        goto exit_cleanup;
     }
-
-    bool jpeg_overflow = false;
 
     JPEG_state.out_data_len_max = dst->size;
     JPEG_state.out_data_len = 0;
     JPEG_state.input_paused = false;
     JPEG_state.output_paused = false;
-
-    uint8_t *mcu_row_buffer = uma_malloc(src_w_mcus_bytes_2, UMA_FAST | UMA_CACHE);
 
     for (int y_offset = 0; y_offset < src->h; y_offset += JPEG_MCU_H) {
         uint8_t *mcu_row_buffer_ptr = mcu_row_buffer + (src_w_mcus_bytes * ((y_offset / JPEG_MCU_H) % 2));
@@ -389,6 +563,12 @@ bool jpeg_compress(image_t *src, image_t *dst, int quality, bool realloc, jpeg_s
     // Clean trailing data after 0xFFD9 at the end of the jpeg byte stream.
     dst->size = jpeg_clean_trailing_bytes(dst->size, dst->data);
 
+    // Trim the unused tail of the buffer.
+    if (owned && ((alloc_size - dst->size) >= 1024)) {
+        // Shrinking a block resizes it in place, so this can't fail.
+        dst->data = uma_realloc(dst->data, dst->size, UMA_CACHE);
+    }
+
 exit_cleanup:
     // Cleanup jpeg state.
     HAL_JPEG_Abort(&JPEG_state.jpeg_descr);
@@ -396,7 +576,15 @@ exit_cleanup:
     HAL_JPEG_UnRegisterGetDataCallback(&JPEG_state.jpeg_descr);
 
     uma_free(mcu_row_buffer); // after DMA is aborted
-    return jpeg_overflow;
+
+    // A truncated JPEG is of no use to the caller, so don't return one.
+    if (jpeg_overflow && owned) {
+        uma_free(dst->data);
+        dst->size = 0;
+        dst->data = NULL;
+    }
+
+    return jpeg_overflow ? -1 : 0;
 }
 
 static void jpeg_decompress_data_ready_abort(JPEG_HandleTypeDef *hjpeg, uint8_t *pDataOut, uint32_t OutDataLength) {
@@ -855,5 +1043,20 @@ void imlib_hardware_jpeg_deinit() {
     #endif
     HAL_NVIC_DisableIRQ(JPEG_IRQn);
     HAL_JPEG_DeInit(&JPEG_state.jpeg_descr);
+}
+#endif
+
+#if (OMV_VENC_CODEC_ENABLE == 1)
+void imlib_hardware_venc_init() {
+    LL_VENC_Init();
+    NVIC_SetPriority(VENC_IRQn, IRQ_PRI_JPEG);
+    HAL_NVIC_EnableIRQ(VENC_IRQn);
+}
+
+void imlib_hardware_venc_deinit() {
+    HAL_NVIC_DisableIRQ(VENC_IRQn);
+    __HAL_RCC_VENC_FORCE_RESET();
+    __HAL_RCC_VENC_RELEASE_RESET();
+    LL_VENC_DeInit();
 }
 #endif

@@ -31,11 +31,13 @@ COMMON_SRC_C += \
     omv_crc.c \
     omv_csi.c \
     omv_i2c.c \
+    omv_memory.c \
     pendsv.c \
     tlsf.c \
     trace.c \
     memcpy.c \
     vospi.c \
+    voi3c.c \
     queue.c \
     omv_cycles.c \
     omv_profiler.c \

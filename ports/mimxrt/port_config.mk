@@ -48,12 +48,13 @@ CFLAGS += -std=gnu11 \
 # TODO: FIX HSE
 CFLAGS += -DCPU_$(MCU) \
           -D$(TARGET) \
-          -DARM_NN_TRUNCATE \
           -D__FPU_PRESENT=1 \
           -D__VFP_FP__ \
           -DHSE_VALUE=$(OMV_HSE_VALUE) \
           -DOMV_CPU_FREQ_HZ=$(CPU_FREQ_HZ) \
           -DMICROPY_PY_MACHINE_SDCARD=1 \
+          -DMICROPY_PY_MACHINE_CAN=1 \
+          -DMICROPY_PY_MACHINE_QECNT=1 \
           -DXIP_EXTERNAL_FLASH=1 \
 	      -DXIP_BOOT_HEADER_ENABLE=1 \
 	      -DFSL_SDK_ENABLE_DRIVER_CACHE_CONTROL=1 \
@@ -114,6 +115,7 @@ include drivers/drivers.mk
 include lib/imlib/imlib.mk
 include lib/apriltag/apriltag.mk
 include lib/tflm/tflm.mk
+include lib/torch/torch.mk
 include ports/ports.mk
 include protocol/protocol.mk
 include common/micropy.mk

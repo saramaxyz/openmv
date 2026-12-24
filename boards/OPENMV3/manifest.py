@@ -14,6 +14,7 @@ freeze ("$(OMV_LIB_DIR)/", "tb6612.py")
 freeze ("$(OMV_LIB_DIR)/", "vl53l1x.py")
 freeze ("$(OMV_LIB_DIR)/", "machine.py")
 freeze ("$(OMV_LIB_DIR)/", "display.py")
+freeze ("$(OMV_LIB_DIR)/", "sensor.py")
 
 # Networking
 require("ssl")
@@ -30,7 +31,7 @@ require("logging")
 freeze ("$(OMV_LIB_DIR)/", "mutex.py")
 
 # Libraries
-require("ml", library="openmv-lib")
+require("ml", library="openmv-lib", apps=False)
 include("$(MPY_DIR)/extmod/asyncio")
 
 # Boot script

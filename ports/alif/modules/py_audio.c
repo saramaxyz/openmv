@@ -126,7 +126,9 @@ uint16_t gain_to_u84(float gain_db) {
     // Convert gain from dB to linear scale: gain = 10^(gain_db / 20)
     float gain_linear = powf(10.0f, gain_db / 20.0f);
     // Multiply by 16 to convert to 8.4 format (shifting 4 bits to the left)
-    return (uint16_t) (gain_linear * 16.0f);
+    // The gain register is 12 bits wide: clamp to its maximum (~48 dB).
+    float gain_u84 = gain_linear * 16.0f;
+    return (gain_u84 > 4095.0f) ? 4095 : (uint16_t) gain_u84;
 }
 
 static inline int16_t *audio_get_buffer(size_t index) {
@@ -360,7 +362,17 @@ void py_audio_deinit() {
     audio_initialized = false;
 }
 
+// Allow an HE worker to release DMA/PDM before its host stops the core.
+static mp_obj_t py_audio_deinit_mp(void) {
+    py_audio_deinit();
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(py_audio_deinit_obj, py_audio_deinit_mp);
+
 static mp_obj_t py_audio_start_streaming(mp_obj_t callback_obj) {
+    if (!audio_initialized) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("Audio is not initialized."));
+    }
     audio_state->head = 0;
     audio_state->tail = 0;
     audio_state->t_samples = 0;
@@ -380,7 +392,7 @@ static mp_obj_t py_audio_start_streaming(mp_obj_t callback_obj) {
 static MP_DEFINE_CONST_FUN_OBJ_1(py_audio_start_streaming_obj, py_audio_start_streaming);
 
 static mp_obj_t py_audio_stop_streaming() {
-    if (audio_state->streaming) {
+    if (audio_initialized && audio_state->streaming) {
         audio_state->streaming = false;
         for (mp_uint_t start = mp_hal_ticks_ms();
              (mp_hal_ticks_ms() - start) < 100;
@@ -393,6 +405,9 @@ static mp_obj_t py_audio_stop_streaming() {
 static MP_DEFINE_CONST_FUN_OBJ_0(py_audio_stop_streaming_obj, py_audio_stop_streaming);
 
 static mp_obj_t py_audio_get_buffer(uint n_args, const mp_obj_t *pos_args, mp_map_t *kw_args) {
+    if (!audio_initialized) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("Audio is not initialized."));
+    }
     enum {
         ARG_timeout
     };
@@ -437,6 +452,7 @@ static MP_DEFINE_CONST_FUN_OBJ_KW(py_audio_get_buffer_obj, 0, py_audio_get_buffe
 static const mp_rom_map_elem_t globals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_audio) },
     { MP_ROM_QSTR(MP_QSTR_init), MP_ROM_PTR(&py_audio_init_obj) },
+    { MP_ROM_QSTR(MP_QSTR_deinit), MP_ROM_PTR(&py_audio_deinit_obj) },
     { MP_ROM_QSTR(MP_QSTR_start_streaming), MP_ROM_PTR(&py_audio_start_streaming_obj) },
     { MP_ROM_QSTR(MP_QSTR_stop_streaming), MP_ROM_PTR(&py_audio_stop_streaming_obj) },
     { MP_ROM_QSTR(MP_QSTR_get_buffer), MP_ROM_PTR(&py_audio_get_buffer_obj) },

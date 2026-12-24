@@ -41,7 +41,6 @@ CFLAGS += -std=gnu11 \
           -ffunction-sections
 
 CFLAGS += -D$(MCU) \
-          -DARM_NN_TRUNCATE \
           -D__FPU_PRESENT=1 \
           -D__VFP_FP__ \
           -D$(TARGET) \
@@ -111,6 +110,7 @@ include common/common.mk
 include drivers/drivers.mk
 include lib/imlib/imlib.mk
 include lib/apriltag/apriltag.mk
+include lib/fusion.mk
 # include lib/tflm/tflm.mk
 include ports/ports.mk
 include common/micropy.mk
